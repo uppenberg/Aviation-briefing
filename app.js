@@ -148,8 +148,8 @@ function init() {
     if (button) addPreset(button.dataset.presetFile, button.dataset.presetName);
   });
   document.getElementById('check-updates').addEventListener('click', checkForUpdates);
-  document.getElementById('reload-for-update').addEventListener('click', () => window.location.reload());
-  document.getElementById('install-update').addEventListener('click', () => window.location.reload());
+  document.getElementById('reload-for-update').addEventListener('click', installAppUpdate);
+  document.getElementById('install-update').addEventListener('click', installAppUpdate);
   document.getElementById('dismiss-update').addEventListener('click', () => {
     document.getElementById('app-update-prompt').hidden = true;
   });
@@ -672,10 +672,8 @@ async function checkForUpdates({ automatic = false } = {}) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     const registration = await navigator.serviceWorker.getRegistration() || await navigator.serviceWorker.register('./sw.js');
     const activeBefore = registration.active;
-    let updateFound = Boolean(registration.waiting);
     let installingWorker = registration.installing;
     registration.addEventListener('updatefound', () => {
-      updateFound = true;
       installingWorker = registration.installing;
     }, { once: true });
     await registration.update();
@@ -683,20 +681,21 @@ async function checkForUpdates({ automatic = false } = {}) {
     if (installingWorker && installingWorker !== activeBefore && !registration.waiting) {
       await Promise.race([
         new Promise(resolve => {
-          if (['activated', 'redundant'].includes(installingWorker.state)) return resolve();
+          if (['installed', 'activated', 'redundant'].includes(installingWorker.state)) return resolve();
           installingWorker.addEventListener('statechange', () => {
-            if (['activated', 'redundant'].includes(installingWorker.state)) resolve();
+            if (['installed', 'activated', 'redundant'].includes(installingWorker.state)) resolve();
           });
         }),
         new Promise(resolve => setTimeout(resolve, 15000))
       ]);
     }
-    const updatedWorkerActive = Boolean(hadController && updateFound && registration.active && registration.active !== activeBefore);
-    if (hadController && (registration.waiting || updatedWorkerActive)) {
+    if (hadController && registration.waiting) {
       status.textContent = `A new version is ready. Current version: v${APP_VERSION}.`;
       reloadButton.hidden = false;
       document.getElementById('app-update-prompt').hidden = false;
+      setUpdateAvailable(true);
     } else {
+      setUpdateAvailable(false);
       if (!automatic) status.textContent = `You are using the latest available version (v${APP_VERSION}).`;
     }
   } catch (error) {
@@ -705,6 +704,30 @@ async function checkForUpdates({ automatic = false } = {}) {
   } finally {
     if (!automatic) button.disabled = false;
   }
+}
+
+function setUpdateAvailable(available) {
+  const badge = document.getElementById('update-badge');
+  const settingsButton = document.getElementById('open-settings');
+  badge.hidden = !available;
+  settingsButton.setAttribute('aria-label', available ? 'Open settings; app update available' : 'Open settings');
+  settingsButton.title = available ? 'Settings — app update available' : 'Settings';
+}
+
+async function installAppUpdate() {
+  const registration = await navigator.serviceWorker.getRegistration();
+  const waitingWorker = registration?.waiting;
+  if (!waitingWorker) {
+    window.location.reload();
+    return;
+  }
+
+  const controllerChanged = new Promise(resolve => {
+    navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+  });
+  waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  await Promise.race([controllerChanged, new Promise(resolve => setTimeout(resolve, 5000))]);
+  window.location.reload();
 }
 
 function saveSettings(event) {

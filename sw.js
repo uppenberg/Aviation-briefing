@@ -27,8 +27,11 @@ self.addEventListener('install', event => {
           console.warn(`Could not cache preset ${file}:`, error);
         })));
       })
-      .then(() => self.skipWaiting())
   );
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {
