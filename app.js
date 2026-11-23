@@ -40,6 +40,8 @@ let lastWeatherRequestAt = 0;
 let notamRequestQueue = Promise.resolve();
 let lastNotamRequestAt = 0;
 let refreshAllRequest = null;
+let updatePromptDismissed = false;
+let watchingController = false;
 let weatherBatchSupported = null;
 let weatherBatchQueue = Promise.resolve();
 const weatherRequests = new Map();
@@ -151,6 +153,7 @@ function init() {
   document.getElementById('reload-for-update').addEventListener('click', installAppUpdate);
   document.getElementById('install-update').addEventListener('click', installAppUpdate);
   document.getElementById('dismiss-update').addEventListener('click', () => {
+    updatePromptDismissed = true;
     document.getElementById('app-update-prompt').hidden = true;
   });
   document.getElementById('export-saved-inputs').addEventListener('click', exportSavedInputs);
@@ -670,7 +673,15 @@ async function checkForUpdates({ automatic = false } = {}) {
   }
   try {
     const hadController = Boolean(navigator.serviceWorker.controller);
-    const registration = await navigator.serviceWorker.getRegistration() || await navigator.serviceWorker.register('./sw.js');
+    if (!watchingController) {
+      watchingController = true;
+      let wasControlled = hadController;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (wasControlled) window.location.reload();
+        wasControlled = true;
+      });
+    }
+    const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
     const activeBefore = registration.active;
     let installingWorker = registration.installing;
     registration.addEventListener('updatefound', () => {
@@ -692,7 +703,7 @@ async function checkForUpdates({ automatic = false } = {}) {
     if (hadController && registration.waiting) {
       status.textContent = `A new version is ready. Current version: v${APP_VERSION}.`;
       reloadButton.hidden = false;
-      document.getElementById('app-update-prompt').hidden = false;
+      if (!updatePromptDismissed) document.getElementById('app-update-prompt').hidden = false;
       setUpdateAvailable(true);
     } else {
       setUpdateAvailable(false);
@@ -722,12 +733,7 @@ async function installAppUpdate() {
     return;
   }
 
-  const controllerChanged = new Promise(resolve => {
-    navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
-  });
   waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-  await Promise.race([controllerChanged, new Promise(resolve => setTimeout(resolve, 5000))]);
-  window.location.reload();
 }
 
 function saveSettings(event) {

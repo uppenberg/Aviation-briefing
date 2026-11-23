@@ -13,21 +13,22 @@ const APP_SHELL = [
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
-      .then(async () => {
-        const cache = await caches.open(CACHE_NAME);
-        const response = await cache.match('./presets/index.json');
-        const catalog = response ? await response.json().catch(() => ({})) : {};
-        const files = Array.isArray(catalog.presets) ? catalog.presets
-          .map(preset => preset?.file)
-          .filter(file => typeof file === 'string' && /^[A-Za-z0-9_-]+\.json$/.test(file)) : [];
-        await Promise.all(files.map(file => cache.add(`./presets/${file}`).catch(error => {
-          console.warn(`Could not cache preset ${file}:`, error);
-        })));
-      })
-  );
+  event.waitUntil((async () => {
+    const existed = (await caches.keys()).includes(CACHE_NAME);
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.addAll(APP_SHELL.map(url => new Request(url, { cache: 'reload' })));
+      const response = await cache.match('./presets/index.json');
+      const catalog = response ? await response.json() : {};
+      const files = Array.isArray(catalog.presets) ? catalog.presets
+        .map(preset => preset?.file)
+        .filter(file => typeof file === 'string' && /^[A-Za-z0-9_-]+\.json$/.test(file)) : [];
+      await cache.addAll(files.map(file => new Request(`./presets/${file}`, { cache: 'reload' })));
+    } catch (error) {
+      if (!existed) await caches.delete(CACHE_NAME);
+      throw error;
+    }
+  })());
 });
 
 self.addEventListener('message', event => {
@@ -71,45 +72,19 @@ self.addEventListener('fetch', event => {
   }
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  if (url.pathname.endsWith('/version.js')) {
-    event.respondWith((async () => {
-      try {
-        const response = await fetch(request, { cache: 'no-store' });
-        if (response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(request, response.clone());
-        }
-        return response;
-      } catch {
-        return (await caches.match(request)) || Response.error();
-      }
-    })());
-    return;
-  }
-
-  if (request.mode === 'navigate') {
-    event.respondWith((async () => {
-      const cached = (await caches.match(request)) || (await caches.match('./index.html'));
-      try {
-        const response = await fetch(request);
-        if (response.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put('./index.html', response.clone());
-          return response;
-        }
-        return cached || response;
-      } catch {
-        return cached || Response.error();
-      }
-    })());
-    return;
-  }
-
-  event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(response => {
-    if (response.ok) {
-      const copy = response.clone();
-      caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    if (request.mode === 'navigate') {
+      return (await cache.match('./index.html')) || Response.error();
     }
-    return response;
-  })));
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    // Do not mix a newly published shell file into the active release.
+    const scopePath = new URL(self.registration.scope).pathname;
+    const relativePath = `.${url.pathname.slice(scopePath.length - 1)}`;
+    if (APP_SHELL.includes(relativePath) || relativePath.startsWith('./presets/')) {
+      return Response.error();
+    }
+    return fetch(request);
+  })());
 });
