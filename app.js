@@ -425,7 +425,7 @@ function loadState() {
         icao: item.icao,
         ...(item.builtinOnly === true || item.swedenBuiltinOnly === true ? { builtinOnly: true } : {}),
         ...(isCachedReport(item.metar) ? { metar: restoreCachedReport(item.metar) } : {}),
-        ...(isCachedReport(item.taf) ? { taf: restoreCachedReport(item.taf) } : {}),
+        ...(isCachedReport(item.taf) ? { taf: restoreCachedReport(item.taf) } : Number.isFinite(item.tafUnavailableAt) && Date.now() - item.tafUnavailableAt < TAF_REFRESH_AGE_MS ? { taf: { unavailable: true, checkedAt: item.tafUnavailableAt } } : {}),
         ...(isCachedAwos(item.awos) ? { awos: item.awos } : {}),
         ...(isCachedNotams(item.notams) ? { notams: item.notams } : {})
       })) : [];
@@ -457,6 +457,7 @@ function saveState() {
       ...(builtinOnly ? { builtinOnly: true } : {}),
       ...(isCachedReport(metar) ? { metar: serializeCachedReport(metar) } : {}),
       ...(isCachedReport(taf) ? { taf: serializeCachedReport(taf) } : {}),
+      ...(taf?.unavailable && Number.isFinite(taf.checkedAt) ? { tafUnavailableAt: taf.checkedAt } : {}),
       ...(isCachedAwos(awos) ? { awos } : {}),
       ...(isCachedNotams(notams) ? { notams } : {})
     })),
@@ -1689,6 +1690,10 @@ async function refreshAirportWeather(icao, options = {}) {
   if (!airport) return;
   const updateReport = (product, result) => {
     const current = airport[product];
+    if (product === 'taf' && result.status === 'fulfilled' && result.value?.unavailable && !isCachedReport(current)) {
+      airport.taf = { unavailable: true, checkedAt: result.value.checkedAt || Date.now() };
+      return true;
+    }
     if (result.status === 'fulfilled' && isCachedReport(result.value)) {
       airport[product] = { ...result.value, retrievedAt: Date.now() };
       return true;
@@ -2348,7 +2353,8 @@ function parseWorkerWeatherResponse(icao, product, response, body) {
 
   const expected = product === 'taf' ? /\bTAF\b/ : /^(?:METAR|SPECI)\b/;
   if (!expected.test(body)) {
-    if (/^(?:No data|Error fetching|Missing or invalid)\b/i.test(body)) throw new Error(body.slice(0, 160));
+    if (/^No data\b/i.test(body)) throw noWeatherReportError(icao, product, 'worker');
+    if (/^(?:Error fetching|Missing or invalid)\b/i.test(body)) throw new Error(body.slice(0, 160));
     const preview = body.replace(/\s+/g, ' ').slice(0, 120);
     throw new Error(`Worker returned no ${product.toUpperCase()} for ${icao}${preview ? ` (response: ${preview})` : ' (empty response)'}. Check that the TAF route is deployed.`);
   }
@@ -2364,8 +2370,8 @@ async function fetchFreshWeather(icao, product, airport = state.airports.find(it
 
   const requestKey = `${icao}:${product}`;
   if (!weatherRequests.has(requestKey)) {
-    const request = fetchWeatherFromSources(icao, product).then(report => {
-      writeCachedWeather(icao, product, report);
+    const request = fetchWeatherFromSources(icao, product, airport).then(report => {
+      if (isCachedReport(report)) writeCachedWeather(icao, product, report);
       return report;
     }).finally(() => weatherRequests.delete(requestKey));
     weatherRequests.set(requestKey, request);
@@ -2377,22 +2383,40 @@ function weatherSourceName(sourceId) {
   return sourceId === 'metnorway' ? 'MET Norway' : 'Cloudflare Worker';
 }
 
+function noWeatherReportError(icao, product, sourceId) {
+  const error = new Error(`${weatherSourceName(sourceId)} returned no ${product.toUpperCase()} for ${icao}.`);
+  error.code = 'NO_WEATHER_REPORT';
+  return error;
+}
+
+function hasKnownTaf(icao, airport = state.airports.find(item => item.icao === icao)) {
+  return isCachedReport(airport?.taf) || isCachedReport(readCachedWeather(icao, 'taf'));
+}
+
 function weatherSources() {
   return [...new Set(WEATHER_SOURCE_ORDER)].filter(sourceId => ['metnorway', 'worker'].includes(sourceId));
 }
 
-async function fetchWeatherFromSources(icao, product) {
+async function fetchWeatherFromSources(icao, product, airport) {
   const sources = weatherSources();
   let lastError = new Error(`No ${product.toUpperCase()} available for ${icao}.`);
+  const sourceErrors = [];
   for (const sourceId of sources) {
     try {
       const report = await fetchWeatherFromSource(sourceId, icao, product);
       if (isCachedReport(report)) return report;
-      lastError = new Error(`${weatherSourceName(sourceId)} returned no ${product.toUpperCase()} for ${icao}.`);
+      lastError = noWeatherReportError(icao, product, sourceId);
+      sourceErrors.push(lastError);
     } catch (error) {
       lastError = new Error(`${weatherSourceName(sourceId)}: ${error.message}`);
+      lastError.code = error.code;
+      sourceErrors.push(lastError);
       console.warn(`[Briefing] ${product.toUpperCase()} from ${weatherSourceName(sourceId)} failed for ${icao}:`, error);
     }
+  }
+  if (product === 'taf' && sources.length > 0 && !hasKnownTaf(icao, airport)
+    && sourceErrors.length === sources.length && sourceErrors.every(error => error.code === 'NO_WEATHER_REPORT')) {
+    return { unavailable: true, checkedAt: Date.now() };
   }
   throw lastError;
 }
@@ -2405,7 +2429,7 @@ function fetchWeatherFromSource(sourceId, icao, product) {
 async function fetchMetNorwayWeather(icao, product) {
   const reports = await fetchMetNorwayWeatherBatch([icao], product);
   const raw = reports[icao] || '';
-  if (!raw) throw new Error(`No ${product.toUpperCase()} available for ${icao}.`);
+  if (!raw) throw noWeatherReportError(icao, product, 'metnorway');
   return { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
 }
 
@@ -2441,6 +2465,8 @@ function normalizeMetNorwayReport(line, icao, product) {
 }
 
 function getFreshCachedWeather(icao, product, airport = state.airports.find(item => item.icao === icao)) {
+  if (product === 'taf' && airport?.taf?.unavailable && Number.isFinite(airport.taf.checkedAt)
+    && Date.now() - airport.taf.checkedAt < TAF_REFRESH_AGE_MS) return airport.taf;
   const cachedReports = [airport?.[product], readCachedWeather(icao, product)].filter(isCachedReport);
   const maxAge = product === 'metar' ? METAR_REFRESH_AGE_MS : TAF_REFRESH_AGE_MS;
   return cachedReports
@@ -2480,7 +2506,7 @@ async function fetchFreshWeatherBatchNow(airports, products) {
     const batchProducts = [...new Set(batchIcaos.flatMap(icao => staleProductsByAirport.get(icao)))];
     await Promise.all(batchProducts.map(async product => {
       let pendingIcaos = batchIcaos.filter(icao => staleProductsByAirport.get(icao).includes(product));
-      let lastErrors = [];
+      const errorsByIcao = new Map(batchIcaos.map(icao => [icao, []]));
       for (const sourceId of weatherSources()) {
         if (!pendingIcaos.length) break;
         try {
@@ -2493,10 +2519,18 @@ async function fetchFreshWeatherBatchNow(airports, products) {
             if (reports.unsupported) reports = await fetchWorkerWeatherIndividually(pendingIcaos, product);
           }
           for (const icao of pendingIcaos) {
-            const raw = typeof reports[icao] === 'string' ? reports[icao].trim() : '';
+            const sourceResult = reports[icao];
+            if (sourceResult?.error) {
+              errorsByIcao.get(icao).push(sourceResult.error);
+              continue;
+            }
+            const raw = typeof sourceResult === 'string' ? sourceResult.trim() : '';
             const expected = product === 'taf' ? /^TAF\b/ : /^(?:METAR|SPECI)\b/;
             if (!raw || !expected.test(raw)) {
-              lastErrors.push(new Error(raw ? `${weatherSourceName(sourceId)} returned invalid ${product.toUpperCase()} data for ${icao}.` : `${weatherSourceName(sourceId)} returned no ${product.toUpperCase()} for ${icao}.`));
+              const error = raw
+                ? new Error(`${weatherSourceName(sourceId)} returned invalid ${product.toUpperCase()} data for ${icao}.`)
+                : noWeatherReportError(icao, product, sourceId);
+              errorsByIcao.get(icao).push(error);
               continue;
             }
             const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
@@ -2508,11 +2542,23 @@ async function fetchFreshWeatherBatchNow(airports, products) {
           pendingIcaos = pendingIcaos.filter(icao => !isCachedReport(reportsByAirport.get(icao)[product]));
         } catch (error) {
           console.warn(`[Briefing] ${product.toUpperCase()} batch från ${weatherSourceName(sourceId)} misslyckades:`, error);
-          lastErrors.push(new Error(`${weatherSourceName(sourceId)}: ${error.message}`));
+          for (const icao of pendingIcaos) {
+            const sourceError = new Error(`${weatherSourceName(sourceId)}: ${error.message}`);
+            sourceError.code = error.code;
+            errorsByIcao.get(icao).push(sourceError);
+          }
         }
       }
       for (const icao of pendingIcaos) {
-        reportsByAirport.get(icao)[product] = { error: lastErrors.at(-1) || new Error(`No ${product.toUpperCase()} available for ${icao}.`) };
+        const errors = errorsByIcao.get(icao);
+        const airport = state.airports.find(item => item.icao === icao);
+        const sources = weatherSources();
+        if (product === 'taf' && !hasKnownTaf(icao, airport) && errors.length === sources.length
+          && errors.length > 0 && errors.every(error => error.code === 'NO_WEATHER_REPORT')) {
+          reportsByAirport.get(icao).taf = { unavailable: true, checkedAt: Date.now() };
+        } else {
+          reportsByAirport.get(icao)[product] = { error: errors.at(-1) || new Error(`No ${product.toUpperCase()} available for ${icao}.`) };
+        }
       }
     }));
   }
@@ -2537,7 +2583,7 @@ async function fetchWorkerWeatherIndividually(icaos, product) {
   const results = await Promise.allSettled(icaos.map(icao => fetchWorkerWeather(icao, product)));
   return Object.fromEntries(results.map((result, index) => [
     icaos[index],
-    result.status === 'fulfilled' ? result.value.raw : ''
+    result.status === 'fulfilled' ? result.value.raw : { error: result.reason }
   ]));
 }
 
