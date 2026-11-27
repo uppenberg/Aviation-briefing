@@ -1,6 +1,10 @@
 const STORAGE_KEY = 'aviation-briefing-v2';
 const APP_VERSION = window.AVIATION_BRIEFING_VERSION || 'dev';
 const WEATHER_WORKER_URL = 'https://metar-proxy.uppenberg1.workers.dev/';
+// Order is primary to fallback. Keep only ['metnorway'] to use MET Norway alone.
+const WEATHER_SOURCE_ORDER = ['metnorway']; //", 'worker'" kopiera inn denna för att använda workern för metar/taf
+const WEATHER_SOURCE_TIMEOUT_MS = 5000;
+const MET_NORWAY_TAFMETAR_URL = 'https://api.met.no/weatherapi/tafmetar/1.0';
 const NSWC_IMAGE_URL = 'https://aro.lfv.se/tor/nswc2aro.gif?814183';
 const NSWC_SAVED_URL_KEY = 'aviation-briefing-nswc-image-url';
 const RUNWAY_CACHE_PREFIX = 'aviation-briefing-runways-';
@@ -10,7 +14,7 @@ const NOTAM_CACHE_PREFIX = 'aviation-briefing-notams-';
 const METAR_REFRESH_AGE_MS = 20 * 60 * 1000;
 const TAF_REFRESH_AGE_MS = 3 * 60 * 60 * 1000;
 const WEATHER_REQUEST_INTERVAL_MS = 1000;
-const WEATHER_RATE_LIMIT_RETRIES = 3;
+const MET_NORWAY_REQUEST_INTERVAL_MS = 100;
 const WEATHER_BATCH_SIZE = 80;
 const NOTAM_REFRESH_AGE_MS = 4 * 60 * 60 * 1000;
 const METAR_EXPIRED_AGE_MS = 50 * 60 * 1000;
@@ -37,6 +41,8 @@ let navaidCsvPromise = null;
 let metarExpiryTimer = null;
 let weatherRequestQueue = Promise.resolve();
 let lastWeatherRequestAt = 0;
+let metNorwayWeatherRequestQueue = Promise.resolve();
+let lastMetNorwayRequestAt = 0;
 let notamRequestQueue = Promise.resolve();
 let lastNotamRequestAt = 0;
 let refreshAllRequest = null;
@@ -2269,25 +2275,38 @@ function fetchWorkerWeatherBatch(icaos, products) {
   });
 }
 
-function enqueueWeatherRequest(url) {
-  const request = weatherRequestQueue.then(async () => {
-    for (let attempt = 0; ; attempt++) {
-      const delay = Math.max(0, WEATHER_REQUEST_INTERVAL_MS - (Date.now() - lastWeatherRequestAt));
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      lastWeatherRequestAt = Date.now();
+function enqueueWeatherRequest(url, sourceId = 'worker') {
+  const isMetNorway = sourceId === 'metnorway';
+  const interval = isMetNorway ? MET_NORWAY_REQUEST_INTERVAL_MS : WEATHER_REQUEST_INTERVAL_MS;
+  const queue = isMetNorway ? metNorwayWeatherRequestQueue : weatherRequestQueue;
+  const request = queue.then(async () => {
+    const lastRequestAt = isMetNorway ? lastMetNorwayRequestAt : lastWeatherRequestAt;
+    const delay = Math.max(0, interval - (Date.now() - lastRequestAt));
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (isMetNorway) lastMetNorwayRequestAt = Date.now();
+    else lastWeatherRequestAt = Date.now();
+    // Start the provider timeout after the local rate-limit queue, so queue time
+    // does not count against the source's response window.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), WEATHER_SOURCE_TIMEOUT_MS);
+    try {
       // The weather-age check already decides when cached reports are usable.
       // Once a request is needed, do not reuse a browser HTTP-cache response.
-      const response = await fetch(url.toString(), { cache: 'no-store' });
+      const response = await fetch(url.toString(), { cache: 'no-store', signal: controller.signal });
       const body = (await response.text()).trim();
-      if (response.status === 429 && attempt < WEATHER_RATE_LIMIT_RETRIES) {
-        console.warn(`[Briefing] Worker svarade 429 (för många anrop). Försöker igen om ${2 * (2 ** attempt)} s (försök ${attempt + 1}/${WEATHER_RATE_LIMIT_RETRIES}).`);
-        await new Promise(resolve => setTimeout(resolve, 2000 * (2 ** attempt)));
-        continue;
-      }
+      if (response.status === 429) throw new Error(`${new URL(url).hostname} svarade HTTP 429 (too many requests).`);
       return { response, body };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error(`${new URL(url).hostname} did not respond within ${WEATHER_SOURCE_TIMEOUT_MS / 1000} seconds.`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
     }
   });
-  weatherRequestQueue = request.catch(() => {});
+  if (isMetNorway) metNorwayWeatherRequestQueue = request.catch(() => {});
+  else weatherRequestQueue = request.catch(() => {});
   return request;
 }
 
@@ -2313,13 +2332,80 @@ async function fetchFreshWeather(icao, product, airport = state.airports.find(it
 
   const requestKey = `${icao}:${product}`;
   if (!weatherRequests.has(requestKey)) {
-    const request = fetchWorkerWeather(icao, product).then(report => {
+    const request = fetchWeatherFromSources(icao, product).then(report => {
       writeCachedWeather(icao, product, report);
       return report;
     }).finally(() => weatherRequests.delete(requestKey));
     weatherRequests.set(requestKey, request);
   }
   return weatherRequests.get(requestKey);
+}
+
+function weatherSourceName(sourceId) {
+  return sourceId === 'metnorway' ? 'MET Norway' : 'Cloudflare Worker';
+}
+
+function weatherSources() {
+  return [...new Set(WEATHER_SOURCE_ORDER)].filter(sourceId => ['metnorway', 'worker'].includes(sourceId));
+}
+
+async function fetchWeatherFromSources(icao, product) {
+  const sources = weatherSources();
+  let lastError = new Error(`No ${product.toUpperCase()} available for ${icao}.`);
+  for (const sourceId of sources) {
+    try {
+      const report = await fetchWeatherFromSource(sourceId, icao, product);
+      if (isCachedReport(report)) return report;
+      lastError = new Error(`${weatherSourceName(sourceId)} returned no ${product.toUpperCase()} for ${icao}.`);
+    } catch (error) {
+      lastError = new Error(`${weatherSourceName(sourceId)}: ${error.message}`);
+      console.warn(`[Briefing] ${product.toUpperCase()} from ${weatherSourceName(sourceId)} failed for ${icao}:`, error);
+    }
+  }
+  throw lastError;
+}
+
+function fetchWeatherFromSource(sourceId, icao, product) {
+  if (sourceId === 'metnorway') return fetchMetNorwayWeather(icao, product);
+  return fetchWorkerWeather(icao, product);
+}
+
+async function fetchMetNorwayWeather(icao, product) {
+  const reports = await fetchMetNorwayWeatherBatch([icao], product);
+  const raw = reports[icao] || '';
+  if (!raw) throw new Error(`No ${product.toUpperCase()} available for ${icao}.`);
+  return { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
+}
+
+async function fetchMetNorwayWeatherBatch(icaos, product) {
+  const url = new URL(`${MET_NORWAY_TAFMETAR_URL}/${product}.txt`);
+  url.searchParams.set('icao', icaos.join(','));
+  url.searchParams.set('extended', 'true');
+  const { response, body } = await enqueueWeatherRequest(url, 'metnorway');
+  if (!response.ok) throw new Error(`MET Norway svarade HTTP ${response.status}${body ? `: ${body.slice(0, 180)}` : ''}`);
+
+  const reports = Object.fromEntries(icaos.map(icao => [icao, '']));
+  for (const line of body.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+    for (const icao of icaos) {
+      const normalized = normalizeMetNorwayReport(line, icao, product);
+      if (normalized) reports[icao] = normalized;
+    }
+  }
+  return reports;
+}
+
+function normalizeMetNorwayReport(line, icao, product) {
+  if (product === 'taf') {
+    const alreadyPrefixed = new RegExp(`^TAF\\s+(?:(?:AMD|COR|RTD)\\s+)?${icao}\\s+\\d{6}Z\\b`);
+    const unprefixed = new RegExp(`^(?:(?:AMD|COR|RTD)\\s+)?${icao}\\s+\\d{6}Z\\b`);
+    if (alreadyPrefixed.test(line)) return line;
+    return unprefixed.test(line) ? `TAF ${line}` : '';
+  }
+
+  const alreadyPrefixed = new RegExp(`^(?:METAR|SPECI)\\s+(?:COR\\s+)?${icao}\\s+\\d{6}Z\\b`);
+  if (alreadyPrefixed.test(line)) return line;
+  const unprefixed = new RegExp(`^(?:(?:COR|AUTO)\\s+)?${icao}\\s+\\d{6}Z\\b`);
+  return unprefixed.test(line) ? `METAR ${line}` : '';
 }
 
 function getFreshCachedWeather(icao, product, airport = state.airports.find(item => item.icao === icao)) {
@@ -2356,61 +2442,71 @@ async function fetchFreshWeatherBatchNow(airports, products) {
   }
 
   const staleIcaos = [...staleProductsByAirport.keys()];
-  logInfo(`Väderuppdatering: ${uniqueAirports.length} flygplatser, ${uniqueAirports.length - staleIcaos.length} helt från cache, ${staleIcaos.length} hämtas från Worker.`);
+  logInfo(`Väderuppdatering: ${uniqueAirports.length} flygplatser, ${uniqueAirports.length - staleIcaos.length} helt från cache, ${staleIcaos.length} hämtas från ${weatherSourceName(weatherSources()[0])}.`);
   for (let offset = 0; offset < staleIcaos.length; offset += WEATHER_BATCH_SIZE) {
     const batchIcaos = staleIcaos.slice(offset, offset + WEATHER_BATCH_SIZE);
     const batchProducts = [...new Set(batchIcaos.flatMap(icao => staleProductsByAirport.get(icao)))];
-    if (weatherBatchSupported === false) {
-      await fetchWeatherIndividually(batchIcaos, staleProductsByAirport, reportsByAirport);
-      continue;
-    }
-
-    try {
-      const batchStartedAt = performance.now();
-      const result = await fetchWorkerWeatherBatch(batchIcaos, batchProducts);
-      if (!result.supported) {
-        console.warn('[Briefing] Workern saknar batch-stöd – använder enskilda anrop (uppdatera Workern för färre anrop).');
-        weatherBatchSupported = false;
-        await fetchWeatherIndividually(batchIcaos, staleProductsByAirport, reportsByAirport);
-        continue;
-      }
-      weatherBatchSupported = true;
-      logInfo(`${batchProducts.map(product => product.toUpperCase()).join('+')} hämtad från Cloudflare Worker (batch): ${batchIcaos.length} flygplatser i 1 anrop, ${Math.round(performance.now() - batchStartedAt)} ms.`);
-      for (const icao of batchIcaos) {
-        for (const product of staleProductsByAirport.get(icao)) {
-          const raw = typeof result.reports[icao]?.[product] === 'string' ? result.reports[icao][product].trim() : '';
-          const expected = product === 'taf' ? /\bTAF\b/ : /^(?:METAR|SPECI)\b/;
-          if (raw && !expected.test(raw)) {
-            reportsByAirport.get(icao)[product] = { error: new Error(`Worker returned invalid ${product.toUpperCase()} data for ${icao}.`) };
-            continue;
+    await Promise.all(batchProducts.map(async product => {
+      let pendingIcaos = batchIcaos.filter(icao => staleProductsByAirport.get(icao).includes(product));
+      let lastErrors = [];
+      for (const sourceId of weatherSources()) {
+        if (!pendingIcaos.length) break;
+        try {
+          const batchStartedAt = performance.now();
+          let reports;
+          if (sourceId === 'worker' && weatherBatchSupported === false) {
+            reports = await fetchWorkerWeatherIndividually(pendingIcaos, product);
+          } else {
+            reports = await fetchWeatherSourceBatch(sourceId, pendingIcaos, product);
+            if (reports.unsupported) reports = await fetchWorkerWeatherIndividually(pendingIcaos, product);
           }
-          const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
-          reportsByAirport.get(icao)[product] = report;
-          if (isCachedReport(report)) writeCachedWeather(icao, product, report);
+          for (const icao of pendingIcaos) {
+            const raw = typeof reports[icao] === 'string' ? reports[icao].trim() : '';
+            const expected = product === 'taf' ? /^TAF\b/ : /^(?:METAR|SPECI)\b/;
+            if (!raw || !expected.test(raw)) {
+              lastErrors.push(new Error(raw ? `${weatherSourceName(sourceId)} returned invalid ${product.toUpperCase()} data for ${icao}.` : `${weatherSourceName(sourceId)} returned no ${product.toUpperCase()} for ${icao}.`));
+              continue;
+            }
+            const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
+            reportsByAirport.get(icao)[product] = report;
+            writeCachedWeather(icao, product, report);
+          }
+          const received = pendingIcaos.length - pendingIcaos.filter(icao => !isCachedReport(reportsByAirport.get(icao)[product])).length;
+          logInfo(`${product.toUpperCase()} hämtad från ${weatherSourceName(sourceId)}: ${received}/${pendingIcaos.length} flygplatser i ${Math.round(performance.now() - batchStartedAt)} ms.`);
+          pendingIcaos = pendingIcaos.filter(icao => !isCachedReport(reportsByAirport.get(icao)[product]));
+        } catch (error) {
+          console.warn(`[Briefing] ${product.toUpperCase()} batch från ${weatherSourceName(sourceId)} misslyckades:`, error);
+          lastErrors.push(new Error(`${weatherSourceName(sourceId)}: ${error.message}`));
         }
       }
-    } catch (error) {
-      console.warn('Could not fetch weather batch:', error);
-      for (const icao of batchIcaos) {
-        for (const product of staleProductsByAirport.get(icao)) reportsByAirport.get(icao)[product] = { error };
+      for (const icao of pendingIcaos) {
+        reportsByAirport.get(icao)[product] = { error: lastErrors.at(-1) || new Error(`No ${product.toUpperCase()} available for ${icao}.`) };
       }
-    }
+    }));
   }
   return reportsByAirport;
 }
 
-async function fetchWeatherIndividually(icaos, staleProductsByAirport, reportsByAirport) {
-  const requests = [];
-  for (const icao of icaos) {
-    for (const product of staleProductsByAirport.get(icao)) requests.push({ icao, product });
+async function fetchWeatherSourceBatch(sourceId, icaos, product) {
+  if (sourceId === 'metnorway') return fetchMetNorwayWeatherBatch(icaos, product);
+  if (weatherBatchSupported === false) return { unsupported: true };
+
+  const result = await fetchWorkerWeatherBatch(icaos, [product]);
+  if (!result.supported) {
+    console.warn('[Briefing] Workern saknar batch-stöd – använder enskilda anrop.');
+    weatherBatchSupported = false;
+    return { unsupported: true };
   }
-  const results = await Promise.allSettled(requests.map(({ icao, product }) => fetchFreshWeather(icao, product)));
-  results.forEach((result, index) => {
-    const { icao, product } = requests[index];
-    reportsByAirport.get(icao)[product] = result.status === 'fulfilled'
-      ? result.value
-      : { error: result.reason };
-  });
+  weatherBatchSupported = true;
+  return Object.fromEntries(icaos.map(icao => [icao, result.reports[icao]?.[product] || '']));
+}
+
+async function fetchWorkerWeatherIndividually(icaos, product) {
+  const results = await Promise.allSettled(icaos.map(icao => fetchWorkerWeather(icao, product)));
+  return Object.fromEntries(results.map((result, index) => [
+    icaos[index],
+    result.status === 'fulfilled' ? result.value.raw : ''
+  ]));
 }
 
 function readCachedWeather(icao, product) {
@@ -2508,7 +2604,7 @@ function timestampFromMetar(raw) {
 }
 
 function timestampFromTaf(raw) {
-  const match = String(raw || '').match(/\bTAF\s+(?:(?:AMD|COR)\s+)?(?:[A-Z0-9]{4}\s+)?(\d{6}Z)\b/);
+  const match = String(raw || '').match(/\bTAF\s+(?:(?:AMD|COR|RTD)\s+)?(?:[A-Z0-9]{4}\s+)?(\d{6}Z)\b/);
   return match ? match[1] : '';
 }
 

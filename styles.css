@@ -216,6 +216,7 @@ h1 { margin-bottom: 5px; font: 600 clamp(26px, 4vw, 34px) var(--display); letter
 .empty-state h2 { margin-bottom: 8px; font: 600 20px var(--display); }
 .empty-state p { margin: 0 auto 19px; color: #8b949e; font-size: 12px; line-height: 1.7; }
 .app-footer { display: flex; justify-content: center; gap: 9px; padding: 15px; border-top: 1px solid #202e38; color: #8b949e; font: 9px var(--mono); letter-spacing: .04em; }
+.app-footer a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .footer-dot { color: #8b949e; }
 
 .sidebar { position: fixed; z-index: 20; inset: 0 auto 0 0; display: flex; flex-direction: column; width: 300px; padding: 22px 18px 14px; border-right: 1px solid var(--line); background: #161b22; transform: translateX(-101%); transition: transform .24s ease; }
