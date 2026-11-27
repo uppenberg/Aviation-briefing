@@ -726,6 +726,12 @@ function setUpdateAvailable(available) {
 }
 
 async function installAppUpdate() {
+  const prompt = document.getElementById('app-update-prompt');
+  const installButton = document.getElementById('install-update');
+  prompt.hidden = true;
+  installButton.disabled = true;
+  installButton.textContent = 'Installing…';
+
   const registration = await navigator.serviceWorker.getRegistration();
   const waitingWorker = registration?.waiting;
   if (!waitingWorker) {
@@ -733,7 +739,11 @@ async function installAppUpdate() {
     return;
   }
 
+  // Reload as soon as the waiting worker takes control. Keep a fallback for
+  // browsers that miss controllerchange after the worker activates.
+  navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
   waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  setTimeout(() => window.location.reload(), 10000);
 }
 
 function saveSettings(event) {
