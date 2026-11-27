@@ -10,7 +10,7 @@ const WEATHER_SOURCE_TIMEOUT_MS = 5000;
 const MET_NORWAY_REQUEST_INTERVAL_MS = 100;
 ```
 
-The first entry is tried first. If it times out, fails, or has no valid report for an airport and product, the next entry is tried for just the missing METAR or TAF. Change the array order to change priority. Use `['metnorway']` to get weather only from MET Norway without sending TAF/METAR requests through the Cloudflare Worker. The Worker remains configured separately for NOTAM and AWOS requests.
+The first entry is tried first for METAR, TAF, and METAR history. If it times out, fails, or has no report, the next entry is tried. Change the array order to change priority. Use `['metnorway']` to get weather only from MET Norway without sending weather requests through the Cloudflare Worker. The Worker remains configured separately for NOTAM and AWOS requests. METAR history returns up to 10 recent reports; with MET Norway, international airport history covers the latest 24 hours.
 
 Each source request has a timeout set by `WEATHER_SOURCE_TIMEOUT_MS`; the fallback source gets the same timeout. Cached reports that are still fresh are reused without contacting either source.
 

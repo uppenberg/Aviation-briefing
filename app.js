@@ -1847,15 +1847,47 @@ async function toggleMetarHistory(icao) {
 }
 
 async function fetchMetarHistory(icao) {
+  let lastError = null;
+  for (const sourceId of weatherSources()) {
+    try {
+      const reports = sourceId === 'metnorway'
+        ? await fetchMetNorwayMetarHistory(icao)
+        : await fetchWorkerMetarHistory(icao);
+      if (reports.length) return reports;
+    } catch (error) {
+      lastError = new Error(`${weatherSourceName(sourceId)}: ${error.message}`);
+      console.warn(`[Briefing] METAR history from ${weatherSourceName(sourceId)} failed for ${icao}:`, error);
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
+async function fetchMetNorwayMetarHistory(icao) {
+  const url = new URL(`${MET_NORWAY_TAFMETAR_URL}/metar.txt`);
+  url.searchParams.set('icao', icao);
+  url.searchParams.set('extended', 'true');
+  const { response, body } = await enqueueWeatherRequest(url, 'metnorway');
+  if (!response.ok) throw new Error(`MET Norway svarade HTTP ${response.status}${body ? `: ${body.slice(0, 180)}` : ''}`);
+  const reports = body.split(/\r?\n/)
+    .map(line => normalizeMetNorwayReport(line.trim(), icao, 'metar'))
+    .filter(Boolean);
+  return formatMetarHistory(reports);
+}
+
+async function fetchWorkerMetarHistory(icao) {
   const url = new URL(WEATHER_WORKER_URL);
   url.searchParams.set('icao', icao);
   url.searchParams.set('product', 'metar-history');
-  const response = await fetch(url.toString());
-  const body = (await response.text()).trim();
+  const { response, body } = await enqueueWeatherRequest(url, 'worker');
   if (!response.ok) throw new Error(body || `Worker returned HTTP ${response.status}`);
   const reports = body.split(/(?=\b(?:METAR|SPECI)\s+[A-Z0-9]{4}\s+\d{6}Z)/g)
     .map(raw => raw.trim())
     .filter(raw => /^(?:METAR|SPECI)\s+[A-Z0-9]{4}\s+\d{6}Z/.test(raw));
+  return formatMetarHistory(reports);
+}
+
+function formatMetarHistory(reports) {
   return reports.map(raw => {
     const match = raw.match(/\b(\d{2})(\d{2})(\d{2})Z\b/);
     const epoch = match ? resolveMetarHistoryTimestamp(match.slice(1).map(Number)) : 0;
