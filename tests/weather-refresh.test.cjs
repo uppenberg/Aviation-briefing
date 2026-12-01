@@ -86,25 +86,19 @@ test('first card displays newer local cached text on first refresh without a req
   for (const product of ['metar', 'taf']) {
     app.storage.set(`aviation-briefing-weather-ESSA-${product}`, JSON.stringify({ raw: app[product], time: '191220Z' }));
   }
-  await app.refresh();
+  await vm.runInContext('refreshAll({ quiet: true })', app.context);
   assert.equal(app.requests.length, 0);
   assert.ok(app.text().includes(app.metar));
   assert.ok(app.text().includes(app.taf));
 });
 
-test('two clicks across cache-age thresholds reproduce old text then new text', async () => {
+test('manual refresh fetches active-tab weather before the cache age threshold', async () => {
   const app = setup();
   await app.refresh();
-  assert.equal(app.requests.length, 0, 'first click reuses cached weather');
-  assert.ok(app.text().includes('191200Z'));
-  assert.ok(app.text().includes('190920Z'));
-  app.advance(2000);
-  await app.refresh();
-  assert.equal(app.requests.length, 2, 'second click fetches METAR and TAF');
+  assert.ok(app.requests.length > 0, 'manual refresh requests current weather');
   assert.ok(app.text().includes(app.metar));
   assert.ok(app.text().includes(app.taf));
 });
-
 test('first card shows fetched text while unrelated AWOS is still pending', async () => {
   const app = setup({ now: '2026-11-19T12:21:00Z' });
   vm.runInContext('refreshOwnedAwos = () => new Promise(resolve => { globalThis.finishAwos = resolve; });', app.context);
@@ -221,7 +215,7 @@ test('reusing a cached report preserves its original retrieval time', async () =
   const app = setup();
   const original = Date.parse('2026-11-19T12:15:00Z');
   vm.runInContext(`state.airports[0].metar.retrievedAt = ${original}`, app.context);
-  await app.refresh();
+  await vm.runInContext('refreshAll({ quiet: true })', app.context);
   assert.equal(app.saved().airports[0].metar.retrievedAt, original);
 });
 

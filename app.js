@@ -2909,7 +2909,7 @@ async function runRefreshAll(options = {}) {
       render: true,
       builtIn: Boolean(state.activeGroup && isBuiltinGroup(state.activeGroup)),
       skipNotams: false,
-      forceWeather: options.forceWeather
+      forceWeather: options.forceWeather ?? !options.quiet
     });
   }
 
