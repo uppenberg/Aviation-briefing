@@ -276,6 +276,7 @@ function openNswc() {
   const savedUrl = getSavedNswcImageUrl();
   document.getElementById('nswc-status').textContent = savedUrl === NSWC_IMAGE_URL ? 'Loading latest chart…' : 'Loading saved chart…';
   overlay.hidden = false;
+  resetNswcZoom();
   if (image.src === savedUrl && image.complete && image.naturalWidth > 0) {
     document.getElementById('nswc-status').textContent = navigator.serviceWorker?.controller
       ? 'Showing locally saved chart.'
@@ -309,7 +310,39 @@ function initializeNswcZoom() {
     image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
   }
 
-  resetNswcZoom = () => { scale = 1; x = 0; y = 0; gesture = null; renderZoom(); };
+  resetNswcZoom = () => {
+    scale = 1; x = 0; y = 0; gesture = null;
+    if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches
+      && area.clientWidth && area.clientHeight && image.naturalWidth && image.naturalHeight) {
+      const fit = Math.min(area.clientWidth / image.naturalWidth, area.clientHeight / image.naturalHeight);
+      scale = Math.max(1, Math.min(6, area.clientWidth / (image.naturalWidth * fit)));
+      y = Math.max(0, (image.naturalHeight * fit * scale - area.clientHeight) / 2);
+    }
+    renderZoom();
+  };
+  image.addEventListener('load', () => {
+    if (!document.getElementById('nswc-overlay').hidden) resetNswcZoom();
+  });
+  area.addEventListener('wheel', event => {
+    event.preventDefault();
+    const rect = area.getBoundingClientRect();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    if (!event.ctrlKey && !event.metaKey) {
+      x -= event.deltaX * unit;
+      y -= event.deltaY * unit;
+      renderZoom();
+      return;
+    }
+    const centerX = event.clientX - rect.left - rect.width / 2;
+    const centerY = event.clientY - rect.top - rect.height / 2;
+    const delta = event.deltaY * unit;
+    const nextScale = Math.max(1, Math.min(6, scale * Math.exp(-delta * 0.0015)));
+    const ratio = nextScale / scale;
+    x = centerX - (centerX - x) * ratio;
+    y = centerY - (centerY - y) * ratio;
+    scale = nextScale;
+    renderZoom();
+  }, { passive: false });
   function startGesture(touches) {
     const rect = area.getBoundingClientRect();
     const a = touches[0], b = touches[1];
