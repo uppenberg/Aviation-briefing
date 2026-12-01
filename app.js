@@ -1772,7 +1772,7 @@ function getWeatherConditionColors(raw, product) {
   const ceilingRanges = product === 'metar'
     ? [
       { min: 0, max: 199, color: '#ff6969', label: 'red', severity: 4 },
-      { min: 201, max: 400, color: '#ffae5c', label: 'orange', severity: 3 },
+      { min: 200, max: 400, color: '#ffae5c', label: 'orange', severity: 3 },
       { min: 401, max: 3000, color: '#e6ca62', label: 'gul', severity: 2 },
       { min: 3001, max: Infinity, color: '#70dfa3', label: 'green', severity: 1 }
     ]
