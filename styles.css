@@ -137,9 +137,9 @@ h1 { margin-bottom: 5px; font: 600 clamp(26px, 4vw, 34px) var(--display); letter
 .nswc-actions { display: flex; align-items: center; gap: 10px; }
 .nswc-actions #nswc-status { color: #8b949e; font-size: 10px; }
 .nswc-actions .icon-button { flex: 0 0 44px; width: 44px; height: 44px; font-size: 24px; touch-action: manipulation; }
-.nswc-image-wrap { display: grid; flex: 1; min-height: 0; place-items: center; overflow: auto; padding: 8px; }
-.nswc-image-wrap img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.awos-report-wrap { flex: 1; min-height: 0; overflow: auto; padding: 18px; background: var(--bg); }
+.nswc-image-wrap { display: grid; flex: 1; min-height: 0; place-items: center; overflow: hidden; touch-action: none; }
+.nswc-image-wrap img { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
+.awos-report-wrap { flex: 1; min-height: 0; overflow: auto; padding: 18px; background: var(--bg); touch-action: pan-x pan-y; }
 .awos-report { width: max-content; min-width: 100%; margin: 0; color: var(--text); font: 14px/1.4 var(--mono); white-space: pre; }
 .awos-badge { border-color: #3f796c; background: rgba(80, 163, 140, .14); color: #9de0cb; }
 .awos-badge:hover { border-color: #67cbb1; background: rgba(80, 163, 140, .25); }
@@ -347,7 +347,6 @@ h1 { margin-bottom: 5px; font: 600 clamp(26px, 4vw, 34px) var(--display); letter
   .nswc-actions { max-width: calc(100vw - 110px); flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   .nswc-actions #nswc-status { display: block; flex: 1 0 100%; text-align: right; line-height: 1.4; }
   .nswc-actions .button { min-height: 30px; padding: 0 8px; font-size: 10px; }
-  .nswc-image-wrap { padding: 3px; }
   .app-update-prompt { flex-wrap: wrap; justify-content: center; text-align: center; }
   .app-update-prompt span { flex: 1 0 100%; }
 }

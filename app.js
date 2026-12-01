@@ -124,6 +124,8 @@ function init() {
   document.getElementById('open-nswc').addEventListener('click', openNswc);
   document.getElementById('close-nswc').addEventListener('click', closeNswc);
   document.getElementById('refresh-nswc').addEventListener('click', refreshNswc);
+  initializeNswcZoom();
+  initializeAwosZoom();
   document.getElementById('close-awos').addEventListener('click', closeAwosPanel);
   document.getElementById('refresh-awos').addEventListener('click', () => {
     if (state.activeAwosIcao) refreshAwosAirport(state.activeAwosIcao);
@@ -285,6 +287,63 @@ function openNswc() {
 
 function closeNswc() {
   document.getElementById('nswc-overlay').hidden = true;
+  resetNswcZoom();
+}
+
+let resetNswcZoom = () => {};
+
+function initializeNswcZoom() {
+  const image = document.getElementById('nswc-image');
+  const area = image.parentElement;
+  let scale = 1, x = 0, y = 0, gesture = null;
+
+  function renderZoom() {
+    const width = area.clientWidth, height = area.clientHeight;
+    const fit = Math.min(width / (image.naturalWidth || width), height / (image.naturalHeight || height));
+    const imageWidth = (image.naturalWidth || width) * fit;
+    const imageHeight = (image.naturalHeight || height) * fit;
+    const maxX = Math.max(0, (imageWidth * scale - width) / 2);
+    const maxY = Math.max(0, (imageHeight * scale - height) / 2);
+    x = Math.max(-maxX, Math.min(maxX, x));
+    y = Math.max(-maxY, Math.min(maxY, y));
+    image.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+  }
+
+  resetNswcZoom = () => { scale = 1; x = 0; y = 0; gesture = null; renderZoom(); };
+  function startGesture(touches) {
+    const rect = area.getBoundingClientRect();
+    const a = touches[0], b = touches[1];
+    const centerX = (b ? (a.clientX + b.clientX) / 2 : a.clientX) - rect.left - rect.width / 2;
+    const centerY = (b ? (a.clientY + b.clientY) / 2 : a.clientY) - rect.top - rect.height / 2;
+    gesture = { count: Math.min(touches.length, 2), centerX, centerY, x, y, scale,
+      distance: b ? Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) : 0 };
+  }
+  area.addEventListener('touchstart', event => {
+    event.preventDefault();
+    startGesture(event.touches);
+  }, { passive: false });
+  area.addEventListener('touchmove', event => {
+    event.preventDefault();
+    if (!event.touches.length) return;
+    if (!gesture || gesture.count !== Math.min(event.touches.length, 2)) startGesture(event.touches);
+    const rect = area.getBoundingClientRect();
+    const a = event.touches[0], b = event.touches[1];
+    const centerX = (b ? (a.clientX + b.clientX) / 2 : a.clientX) - rect.left - rect.width / 2;
+    const centerY = (b ? (a.clientY + b.clientY) / 2 : a.clientY) - rect.top - rect.height / 2;
+    const distance = b ? Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) : 0;
+    scale = b && gesture.distance ? Math.max(1, Math.min(6, gesture.scale * distance / gesture.distance)) : gesture.scale;
+    const ratio = scale / gesture.scale;
+    x = centerX - (gesture.centerX - gesture.x) * ratio;
+    y = centerY - (gesture.centerY - gesture.y) * ratio;
+    renderZoom();
+  }, { passive: false });
+  const finishGesture = event => {
+    if (event.touches.length) startGesture(event.touches);
+    else gesture = null;
+  };
+  area.addEventListener('touchend', finishGesture);
+  area.addEventListener('touchcancel', finishGesture);
+  window.addEventListener('resize', resetNswcZoom);
 }
 
 function rememberNswcImageUrl() {
@@ -333,7 +392,57 @@ function openAwosPanel(icao) {
 
 function closeAwosPanel() {
   document.getElementById('awos-overlay').hidden = true;
+  resetAwosZoom();
   state.activeAwosIcao = null;
+}
+
+let resetAwosZoom = () => {};
+
+function initializeAwosZoom() {
+  const report = document.getElementById('awos-report');
+  const area = report.parentElement;
+  let scale = 1, gesture = null;
+  resetAwosZoom = () => {
+    scale = 1;
+    gesture = null;
+    report.style.fontSize = '';
+    area.scrollLeft = 0;
+    area.scrollTop = 0;
+  };
+  function startPinch(touches) {
+    const rect = area.getBoundingClientRect();
+    const a = touches[0], b = touches[1];
+    const centerX = (a.clientX + b.clientX) / 2 - rect.left;
+    const centerY = (a.clientY + b.clientY) / 2 - rect.top;
+    gesture = {
+      distance: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY),
+      scale,
+      contentX: (area.scrollLeft + centerX) / scale,
+      contentY: (area.scrollTop + centerY) / scale
+    };
+  }
+  area.addEventListener('touchstart', event => {
+    if (event.touches.length < 2) return;
+    event.preventDefault();
+    startPinch(event.touches);
+  }, { passive: false });
+  area.addEventListener('touchmove', event => {
+    if (event.touches.length < 2) return;
+    event.preventDefault();
+    if (!gesture) startPinch(event.touches);
+    const a = event.touches[0], b = event.touches[1];
+    const distance = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+    if (!gesture.distance) return;
+    const rect = area.getBoundingClientRect();
+    scale = Math.max(1, Math.min(6, gesture.scale * distance / gesture.distance));
+    report.style.fontSize = `${14 * scale}px`;
+    area.scrollLeft = gesture.contentX * scale - ((a.clientX + b.clientX) / 2 - rect.left);
+    area.scrollTop = gesture.contentY * scale - ((a.clientY + b.clientY) / 2 - rect.top);
+  }, { passive: false });
+  const finishPinch = event => { if (event.touches.length < 2) gesture = null; };
+  area.addEventListener('touchend', finishPinch);
+  area.addEventListener('touchcancel', finishPinch);
+  window.addEventListener('resize', resetAwosZoom);
 }
 
 function renderAwosReport(icao, status = '') {
