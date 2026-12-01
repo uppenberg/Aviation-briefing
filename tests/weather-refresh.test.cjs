@@ -30,7 +30,7 @@ function setup({ now = '2026-11-19T12:19:59Z', batch = true } = {}) {
   const context = vm.createContext({
     window: {}, document: { addEventListener() {}, getElementById },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    Date: Clock, URL, console, performance,
+    Date: Clock, URL, console, performance, AbortController,
     setTimeout: callback => { queueMicrotask(callback); return 1; }, clearTimeout() {},
     fetch: async value => {
       const url = new URL(value);
@@ -56,6 +56,7 @@ function setup({ now = '2026-11-19T12:19:59Z', batch = true } = {}) {
     fetchOurAirportsRunways = async () => [];
     fetchOurAirportsVariation = async () => null;
     logInfo = () => {};
+    weatherSources = () => ['worker'];
     renderCards();
   `, context);
   return {
@@ -99,7 +100,7 @@ test('two clicks across cache-age thresholds reproduce old text then new text', 
   assert.ok(app.text().includes('190920Z'));
   app.advance(2000);
   await app.refresh();
-  assert.equal(app.requests.length, 1, 'second click now fetches weather');
+  assert.equal(app.requests.length, 2, 'second click fetches METAR and TAF');
   assert.ok(app.text().includes(app.metar));
   assert.ok(app.text().includes(app.taf));
 });
@@ -196,4 +197,61 @@ test('single-airport fallback also bypasses the expired ESNU HTTP response at st
   const { app, fresh } = setupExpiredHttpCache(false);
   await vm.runInContext('refreshAll({ quiet: true })', app.context);
   assert.ok(app.text().includes(fresh.metar), 'expired local weather must trigger a network fetch, not reuse an HTTP response');
+});
+
+test('reports from the 13th are expired and refreshed on November 29', async () => {
+  const app = setup({ now: '2026-11-29T17:02:00Z' });
+  vm.runInContext(`
+    state.airports[0].metar = { raw: 'METAR ESSA 131720Z 03007KT 9999', time: '131720Z', retrievedAt: Date.now() };
+    state.airports[0].taf = { raw: 'TAF ESSA 131430Z 1315/1324 03012KT', time: '131430Z', retrievedAt: Date.now() };
+    renderCards();
+  `, app.context);
+  assert.equal((app.text().match(/\[EXPIRED\]/g) || []).length, 2);
+  await app.refresh();
+  assert.ok(app.requests.length > 0, 'old reports must not prevent a network request');
+});
+
+test('report time resolves across month boundaries and tolerates small clock differences', () => {
+  const app = setup({ now: '2026-12-01T00:03:00Z' });
+  assert.equal(vm.runInContext("weatherReportDate('302350Z').toISOString()", app.context), '2026-11-30T23:50:00.000Z');
+  assert.equal(vm.runInContext("weatherReportDate('010005Z').toISOString()", app.context), '2026-12-01T00:05:00.000Z');
+});
+
+test('reusing a cached report preserves its original retrieval time', async () => {
+  const app = setup();
+  const original = Date.parse('2026-11-19T12:15:00Z');
+  vm.runInContext(`state.airports[0].metar.retrievedAt = ${original}`, app.context);
+  await app.refresh();
+  assert.equal(app.saved().airports[0].metar.retrievedAt, original);
+});
+
+test('startup fetches despite fresh cached reports and shows them until the response arrives', async () => {
+  const app = setup();
+  app.context.fetch = async value => {
+    const url = new URL(value);
+    app.requests.push(url);
+    await new Promise(resolve => { (app.context.releaseWeather ||= []).push(resolve); });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ reports: { ESSA: { metar: app.metar, taf: app.taf } } }) };
+  };
+  const pending = vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(app.requests.length > 0, 'startup must request fresh weather');
+  assert.ok(app.text().includes('191200Z'), 'saved METAR remains visible while fetching');
+  assert.ok(app.text().includes('190920Z'), 'saved TAF remains visible while fetching');
+  while (app.context.releaseWeather?.length) {
+    app.context.releaseWeather.splice(0).forEach(resolve => resolve());
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await pending;
+  assert.ok(app.text().includes(app.metar));
+  assert.ok(app.text().includes(app.taf));
+});
+
+test('failed forced startup refresh retains saved weather and existing error indicators', async () => {
+  const app = setup();
+  app.context.fetch = async () => { throw new Error('offline'); };
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  assert.ok(app.text().includes('191200Z'));
+  assert.ok(app.text().includes('190920Z'));
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
 });

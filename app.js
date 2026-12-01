@@ -18,6 +18,7 @@ const MET_NORWAY_REQUEST_INTERVAL_MS = 100;
 const WEATHER_BATCH_SIZE = 80;
 const NOTAM_REFRESH_AGE_MS = 4 * 60 * 60 * 1000;
 const METAR_EXPIRED_AGE_MS = 50 * 60 * 1000;
+const WEATHER_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const AWOS_SUPPORTED_ICAOS = new Set('EKAR EKSI ESSB ESGG ESNL ESKM ESUP ESNG ESMX ESOK ESND ESGP ESSL ESMS ESOW ESOH ESNX ESNK ESNV ESMK ESOE ESGT ESKN ESGJ ESUT ESNS EDAZ ESSA'.split(' '));
 const OURAIRPORTS_RUNWAYS_URL = 'https://davidmegginson.github.io/ourairports-data/runways.csv';
 const OURAIRPORTS_NAVAIDS_URL = 'https://davidmegginson.github.io/ourairports-data/navaids.csv';
@@ -215,7 +216,7 @@ function init() {
   });
   render();
   renderLastSuccessfulUpdate();
-  refreshAll({ quiet: true });
+  refreshAll({ quiet: true, forceWeather: true });
 }
 
 function initializeBackNavigation() {
@@ -1695,7 +1696,7 @@ async function refreshAirportWeather(icao, options = {}) {
       return true;
     }
     if (result.status === 'fulfilled' && isCachedReport(result.value)) {
-      airport[product] = { ...result.value, retrievedAt: Date.now() };
+      airport[product] = { ...result.value, retrievedAt: result.value.retrievedAt ?? Date.now() };
       return true;
     }
     const errorMessage = result.reason?.message || 'unknown error';
@@ -2060,7 +2061,7 @@ function isTafExpired(report, now = new Date()) {
   if (!isCachedReport(report)) return false;
   const validity = report.raw.match(/\b(\d{2})(\d{2})\/(\d{2})(\d{2})\b/);
   if (!validity) return false;
-  const reference = Number.isFinite(report.retrievedAt) ? new Date(report.retrievedAt) : now;
+  const reference = weatherReportDate(report.time || timestampFromTaf(report.raw), now) || now;
   const range = resolveTafCalendarRange(reference, validity.slice(1).map(Number));
   return Boolean(range && range.end <= now);
 }
@@ -2371,8 +2372,10 @@ async function fetchFreshWeather(icao, product, airport = state.airports.find(it
   const requestKey = `${icao}:${product}`;
   if (!weatherRequests.has(requestKey)) {
     const request = fetchWeatherFromSources(icao, product, airport).then(report => {
-      if (isCachedReport(report)) writeCachedWeather(icao, product, report);
-      return report;
+      if (!isCachedReport(report)) return report;
+      const fetched = { ...report, retrievedAt: Date.now() };
+      writeCachedWeather(icao, product, fetched);
+      return fetched;
     }).finally(() => weatherRequests.delete(requestKey));
     weatherRequests.set(requestKey, request);
   }
@@ -2474,23 +2477,24 @@ function getFreshCachedWeather(icao, product, airport = state.airports.find(item
       report,
       date: weatherReportDate(report.time || (product === 'metar' ? timestampFromMetar(report.raw) : timestampFromTaf(report.raw)))
     }))
-    .filter(entry => entry.date && Date.now() - entry.date.getTime() < maxAge)
+    .filter(entry => entry.date && Date.now() - entry.date.getTime() < maxAge
+      && (!Number.isFinite(entry.report.retrievedAt) || (Date.now() - entry.report.retrievedAt >= -WEATHER_CLOCK_SKEW_MS && Date.now() - entry.report.retrievedAt < maxAge)))
     .sort((a, b) => b.date - a.date)[0]?.report;
 }
 
-function fetchFreshWeatherBatch(airports, products = ['metar', 'taf']) {
-  const request = weatherBatchQueue.then(() => fetchFreshWeatherBatchNow(airports, products));
+function fetchFreshWeatherBatch(airports, products = ['metar', 'taf'], options = {}) {
+  const request = weatherBatchQueue.then(() => fetchFreshWeatherBatchNow(airports, products, options));
   weatherBatchQueue = request.catch(() => {});
   return request;
 }
 
-async function fetchFreshWeatherBatchNow(airports, products) {
+async function fetchFreshWeatherBatchNow(airports, products, options = {}) {
   const uniqueAirports = [...new Map(airports.map(airport => [airport.icao, airport])).values()];
   const reportsByAirport = new Map(uniqueAirports.map(airport => [airport.icao, {}]));
   const staleProductsByAirport = new Map();
   for (const airport of uniqueAirports) {
     for (const product of products) {
-      const cached = getFreshCachedWeather(airport.icao, product, state.airports.find(item => item.icao === airport.icao) || airport);
+      const cached = options.force ? null : getFreshCachedWeather(airport.icao, product, state.airports.find(item => item.icao === airport.icao) || airport);
       if (cached) reportsByAirport.get(airport.icao)[product] = cached;
       else {
         if (!staleProductsByAirport.has(airport.icao)) staleProductsByAirport.set(airport.icao, []);
@@ -2533,7 +2537,7 @@ async function fetchFreshWeatherBatchNow(airports, products) {
               errorsByIcao.get(icao).push(error);
               continue;
             }
-            const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw) };
+            const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw), retrievedAt: Date.now() };
             reportsByAirport.get(icao)[product] = report;
             writeCachedWeather(icao, product, report);
           }
@@ -2612,7 +2616,8 @@ function weatherReportDate(timestamp, reference = new Date()) {
   const candidates = [];
   for (let monthOffset = -1; monthOffset <= 1; monthOffset++) {
     const candidate = new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth() + monthOffset, Number(dayText), Number(hourText), Number(minuteText)));
-    if (candidate.getUTCDate() === Number(dayText) && candidate.getUTCHours() === Number(hourText) && candidate.getUTCMinutes() === Number(minuteText)) candidates.push(candidate);
+    if (candidate.getUTCDate() === Number(dayText) && candidate.getUTCHours() === Number(hourText) && candidate.getUTCMinutes() === Number(minuteText)
+      && candidate.getTime() <= reference.getTime() + WEATHER_CLOCK_SKEW_MS) candidates.push(candidate);
   }
   return candidates.sort((a, b) => Math.abs(a - reference) - Math.abs(b - reference))[0] || null;
 }
@@ -2903,13 +2908,14 @@ async function runRefreshAll(options = {}) {
       // Show completed NOTAM/runway data before waiting for background tabs and AWOS.
       render: true,
       builtIn: Boolean(state.activeGroup && isBuiltinGroup(state.activeGroup)),
-      skipNotams: false
+      skipNotams: false,
+      forceWeather: options.forceWeather
     });
   }
 
   if (otherAirports.length) {
     if (!options.quiet) showStatus('Active tab refreshed. Updating your other airport tabs…');
-    notamFailures += await refreshAirportBatch(otherAirports, { quiet: true, render: false });
+    notamFailures += await refreshAirportBatch(otherAirports, { quiet: true, render: false, forceWeather: options.forceWeather });
   }
 
   const awosFailures = await awosRefresh;
@@ -2917,7 +2923,7 @@ async function runRefreshAll(options = {}) {
   if (permanentAirports.length) {
     if (!options.quiet) showStatus('Your airport tabs refreshed. Updating All Sweden, All Finland and All Norway…');
     await new Promise(resolve => setTimeout(resolve, 2000));
-    notamFailures += await refreshAirportBatch(permanentAirports, { quiet: true, render: false, builtIn: true });
+    notamFailures += await refreshAirportBatch(permanentAirports, { quiet: true, render: false, builtIn: true, forceWeather: options.forceWeather });
   }
 
   renderCards();
@@ -2939,7 +2945,7 @@ async function runRefreshAll(options = {}) {
 async function refreshAirportBatch(airports, options = {}) {
   const uniqueAirports = [...new Map(airports.map(airport => [airport.icao, airport])).values()];
   if (!uniqueAirports.length) return;
-  const weatherReports = await fetchFreshWeatherBatch(uniqueAirports);
+  const weatherReports = await fetchFreshWeatherBatch(uniqueAirports, ['metar', 'taf'], { force: options.forceWeather });
   // Apply every weather report before the limited auxiliary workers can block on NOTAMs.
   await Promise.all(uniqueAirports.map(airport => refreshAirportWeather(airport.icao, {
     weatherReports: weatherReports.get(airport.icao),
