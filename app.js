@@ -1,6 +1,13 @@
 const STORAGE_KEY = 'aviation-briefing-v2';
 const APP_VERSION = window.AVIATION_BRIEFING_VERSION || 'dev';
-const WEATHER_WORKER_URL = 'https://metar-proxy.uppenberg1.workers.dev/';
+const WORKER_NAME_SUFFIX_KEY = 'aviation-briefing-worker-name-suffix';
+function workerUrl() {
+  const suffix = localStorage.getItem(WORKER_NAME_SUFFIX_KEY) || '';
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,49}[a-z0-9])?$/.test(suffix)) {
+    throw new Error('Enter the Worker name suffix in Settings.');
+  }
+  return new URL(`https://metar-proxy-${suffix}.uppenberg1.workers.dev/`);
+}
 // Order is primary to fallback. Keep only ['metnorway'] to use MET Norway alone.
 const WEATHER_SOURCE_ORDER = ['metnorway']; //", 'worker'" kopiera inn denna för att använda workern för metar/taf
 const WEATHER_SOURCE_TIMEOUT_MS = 5000;
@@ -154,6 +161,7 @@ function init() {
     if (event.target.id === 'settings-overlay') closeSettings();
   });
   document.getElementById('settings-form').addEventListener('submit', saveSettings);
+  document.getElementById('worker-name-suffix').addEventListener('input', event => event.currentTarget.setCustomValidity(''));
   document.getElementById('preset-list').addEventListener('click', event => {
     const button = event.target.closest('[data-preset-file]');
     if (button) addPreset(button.dataset.presetFile, button.dataset.presetName);
@@ -516,7 +524,7 @@ async function refreshAwosAirport(icao) {
   const request = (async () => {
     if (state.activeAwosIcao === icao) renderAwosReport(icao, 'Refreshing AWOS report…');
     try {
-      const url = new URL(WEATHER_WORKER_URL);
+      const url = workerUrl();
       url.searchParams.set('icao', icao);
       url.searchParams.set('product', 'awos');
       const response = await fetch(url.toString());
@@ -719,6 +727,7 @@ function openSettings() {
   const overlay = document.getElementById('settings-overlay');
   const input = document.getElementById('nearby-radius');
   input.value = String(state.nearbyRadiusNm);
+  document.getElementById('worker-name-suffix').value = localStorage.getItem(WORKER_NAME_SUFFIX_KEY) || '';
   overlay.hidden = false;
   loadPresets();
 }
@@ -906,6 +915,16 @@ function saveSettings(event) {
     return;
   }
   input.setCustomValidity('');
+  const workerInput = document.getElementById('worker-name-suffix');
+  const suffix = workerInput.value.trim().toLowerCase();
+  if (suffix && !/^[a-z0-9](?:[a-z0-9-]{0,49}[a-z0-9])?$/.test(suffix)) {
+    workerInput.setCustomValidity('Use letters, numbers and hyphens; start and end with a letter or number (maximum 51 characters).');
+    workerInput.reportValidity();
+    return;
+  }
+  workerInput.setCustomValidity('');
+  if (suffix) localStorage.setItem(WORKER_NAME_SUFFIX_KEY, suffix);
+  else localStorage.removeItem(WORKER_NAME_SUFFIX_KEY);
   const shouldRefreshNearby = state.nearbyMode && state.nearbyHasSearched && radius !== state.nearbyRadiusNm;
   state.nearbyRadiusNm = radius;
   saveState();
@@ -2024,7 +2043,7 @@ async function fetchMetNorwayMetarHistory(icao) {
 }
 
 async function fetchWorkerMetarHistory(icao) {
-  const url = new URL(WEATHER_WORKER_URL);
+  const url = workerUrl();
   url.searchParams.set('icao', icao);
   url.searchParams.set('product', 'metar-history');
   const { response, body } = await enqueueWeatherRequest(url, 'worker');
@@ -2428,8 +2447,8 @@ function logInfo(message, ...details) {
   console.info(`[Briefing] ${message}`, ...details);
 }
 
-function fetchWorkerWeather(icao, product) {
-  const url = new URL(WEATHER_WORKER_URL);
+async function fetchWorkerWeather(icao, product) {
+  const url = workerUrl();
   url.searchParams.set('icao', icao);
   if (product !== 'metar') url.searchParams.set('product', product);
   const startedAt = performance.now();
@@ -2440,8 +2459,8 @@ function fetchWorkerWeather(icao, product) {
   });
 }
 
-function fetchWorkerWeatherBatch(icaos, products) {
-  const url = new URL(WEATHER_WORKER_URL);
+async function fetchWorkerWeatherBatch(icaos, products) {
+  const url = workerUrl();
   url.searchParams.set('product', 'weather-batch');
   url.searchParams.set('ids', icaos.join(','));
   url.searchParams.set('products', products.join(','));
@@ -2805,7 +2824,7 @@ function fetchWorkerNotams(icao, force = false) {
 }
 
 async function fetchWorkerNotamsNow(icao, force = false) {
-  const url = new URL(WEATHER_WORKER_URL);
+  const url = workerUrl();
   url.searchParams.set('icao', icao);
   url.searchParams.set('product', 'notam');
   if (force) url.searchParams.set('_', String(Date.now()));

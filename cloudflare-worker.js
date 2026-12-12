@@ -11,6 +11,9 @@ const AWOS_ICAOS = new Set('EKAR EKSI ESSB ESGG ESNL ESKM ESUP ESNG ESMX ESOK ES
 let cachedFaaToken = '';
 let cachedFaaTokenExpiresAt = 0;
 
+// Block only clearly identified automated clients; do not identify browsers by OS.
+const BLOCKED_USER_AGENTS = /(?:^|[\s(])(?:curl|wget|python-requests|python-urllib|aiohttp|httpx|go-http-client|libwww-perl|scrapy|postmanruntime|metar-bench-rs)\/|\b(?:googlebot|googleother|bingbot|bingpreview|duckduckbot|yandexbot|baiduspider|bytespider|gptbot|oai-searchbot|chatgpt-user|claudebot|claude-searchbot|claude-user|perplexitybot|cohere-ai|ccbot|facebookexternalhit|ia_archiver|applebot|ahrefsbot|semrushbot|dotbot|mj12bot|petalbot)\b/i;
+
 export default {
   async fetch(request, env) {
     const cors = {
@@ -18,6 +21,8 @@ export default {
       'Access-Control-Allow-Methods': 'GET, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     };
+    const userAgent = request.headers.get('User-Agent') || '';
+    if (BLOCKED_USER_AGENTS.test(userAgent)) return plain('Forbidden', 403, cors);
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
     if (request.method !== 'GET') return plain('Method not allowed', 405, cors);
 

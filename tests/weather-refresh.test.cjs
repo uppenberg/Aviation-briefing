@@ -15,7 +15,7 @@ function setup({ now = '2026-11-19T12:19:59Z', batch = true } = {}) {
     constructor(...args) { super(...(args.length ? args : [clock])); }
     static now() { return clock; }
   }
-  const storage = new Map();
+  const storage = new Map([['aviation-briefing-worker-name-suffix', 'test-suffix']]);
   const nodes = new Map();
   const getElementById = id => {
     if (!nodes.has(id)) nodes.set(id, {
@@ -68,6 +68,15 @@ function setup({ now = '2026-11-19T12:19:59Z', batch = true } = {}) {
     metar, taf
   };
 }
+
+test('worker URL requires a configured valid suffix', () => {
+  const app = setup();
+  assert.equal(vm.runInContext('workerUrl().hostname', app.context), 'metar-proxy-test-suffix.uppenberg1.workers.dev');
+  app.storage.delete('aviation-briefing-worker-name-suffix');
+  assert.throws(() => vm.runInContext('workerUrl()', app.context), /Settings/);
+  app.storage.set('aviation-briefing-worker-name-suffix', 'bad.example');
+  assert.throws(() => vm.runInContext('workerUrl()', app.context), /Settings/);
+});
 
 for (const batch of [true, false]) {
   test(`first card displays fetched METAR/TAF on first refresh (${batch ? 'batch' : 'fallback'})`, async () => {
