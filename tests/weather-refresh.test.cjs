@@ -78,6 +78,12 @@ test('worker URL requires a configured valid suffix', () => {
   assert.throws(() => vm.runInContext('workerUrl()', app.context), /Settings/);
 });
 
+test('keeps signed weather tokens together when formatting METAR', () => {
+  const app = setup();
+  const markup = vm.runInContext("formatWeatherMarkup('METAR ESNU 161120Z 00000KT 9999 -FZRA FEW009')", app.context);
+  assert.match(markup, /<span class="weather-token-nowrap">-FZRA<\/span>/);
+});
+
 for (const batch of [true, false]) {
   test(`first card displays fetched METAR/TAF on first refresh (${batch ? 'batch' : 'fallback'})`, async () => {
     const app = setup({ now: '2026-11-19T12:21:00Z', batch });

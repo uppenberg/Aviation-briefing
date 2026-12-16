@@ -1078,6 +1078,7 @@ function escapeHtml(value) {
 
 function formatWeatherMarkup(raw, product = 'metar', airport = null) {
   let html = escapeHtml(raw);
+  html = html.replace(/(^|\s)([-+][A-Z0-9]+)(?=\s|$)/g, '$1<span class="weather-token-nowrap">$2</span>');
   if (product === 'taf') {
     html = html.replace(/(^|\s)(PROB(?:30|40)|BECMG|TEMPO|FM\d{6})(?=\s|$)/g,     '<br>$2');
       }
