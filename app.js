@@ -2588,7 +2588,7 @@ async function fetchWeatherFromSources(icao, product, airport) {
     try {
       const report = await fetchWeatherFromSource(sourceId, icao, product);
       if (isCachedReport(report)) {
-        if (!isFreshWeatherReport(report, product)) throw staleWeatherReportError(sourceId, icao, product, report);
+        if (!isUsableWeatherReport(report, product)) throw staleWeatherReportError(sourceId, icao, product, report);
         const latest = latestSavedWeather(icao, product, airport);
         if (latest && !isAtLeastAsRecentWeatherReport(report, latest, product)) {
           throw olderWeatherReportError(sourceId, icao, product, report, latest);
@@ -2680,6 +2680,15 @@ function isFreshWeatherReport(report, product, now = new Date()) {
   const age = now.getTime() - reportDate.getTime();
   const maxAge = product === 'metar' ? METAR_REFRESH_AGE_MS : TAF_REFRESH_AGE_MS;
   return age >= -WEATHER_CLOCK_SKEW_MS && age < maxAge;
+}
+
+function isUsableWeatherReport(report, product, now = new Date()) {
+  if (!isCachedReport(report)) return false;
+  const reportDate = weatherReportDate(weatherReportTimestamp(report, product), now);
+  if (!reportDate || now.getTime() - reportDate.getTime() < -WEATHER_CLOCK_SKEW_MS) return false;
+  return product === 'metar'
+    ? now.getTime() - reportDate.getTime() < METAR_EXPIRED_AGE_MS
+    : !isTafExpired(report, now);
 }
 
 function latestWeatherReport(reports, product) {
@@ -2775,7 +2784,7 @@ async function fetchFreshWeatherBatchNow(airports, products, options = {}) {
               continue;
             }
             const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw), retrievedAt: Date.now() };
-            if (!isFreshWeatherReport(report, product)) {
+            if (!isUsableWeatherReport(report, product)) {
               errorsByIcao.get(icao).push(staleWeatherReportError(sourceId, icao, product, report));
               continue;
             }

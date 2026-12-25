@@ -164,6 +164,23 @@ for (const batch of [true, false]) {
   });
 }
 
+test('a 27-minute METAR is accepted before the expired-report threshold', async () => {
+  const app = setup({ now: '2026-11-19T12:47:00Z' });
+  const reports = {
+    metar: 'METAR ESSA 191220Z 24012KT 9999 BKN030',
+    taf: 'TAF ESSA 191220Z 1912/2012 24012KT 9999 BKN030'
+  };
+  app.context.fetch = async value => {
+    const url = new URL(value);
+    app.requests.push(url);
+    return { status: 200, ok: true, text: async () => JSON.stringify({ reports: { ESSA: reports } }) };
+  };
+
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), reports.metar);
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
+});
+
 test('a fresh but older provider response cannot replace a newer local report', async () => {
   const app = setup({ now: '2026-11-19T12:21:00Z' });
   const latest = {
