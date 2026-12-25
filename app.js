@@ -20,6 +20,7 @@ const WEATHER_CACHE_PREFIX = 'aviation-briefing-weather-';
 const NOTAM_CACHE_PREFIX = 'aviation-briefing-notams-';
 const METAR_REFRESH_AGE_MS = 20 * 60 * 1000;
 const TAF_REFRESH_AGE_MS = 3 * 60 * 60 * 1000;
+const RESUME_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 const WEATHER_REQUEST_INTERVAL_MS = 1000;
 const MET_NORWAY_REQUEST_INTERVAL_MS = 100;
 const WEATHER_BATCH_SIZE = 80;
@@ -54,6 +55,7 @@ let lastMetNorwayRequestAt = 0;
 let notamRequestQueue = Promise.resolve();
 let lastNotamRequestAt = 0;
 let refreshAllRequest = null;
+let lastWeatherRefreshAttemptAt = 0;
 let updatePromptDismissed = false;
 let watchingController = false;
 let weatherBatchSupported = null;
@@ -96,6 +98,8 @@ function init() {
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     checkForUpdates({ automatic: true });
   }
+  document.addEventListener('visibilitychange', refreshWeatherOnResume);
+  window.addEventListener('pageshow', refreshWeatherOnResume);
   loadState();
   document.getElementById('dep-time').value = state.departureTime;
   document.getElementById('arr-time').value = state.arrivalTime;
@@ -258,6 +262,12 @@ function renderLastSuccessfulUpdate(timestamp = getLastSuccessfulUpdate()) {
     return;
   }
   label.textContent = `Last successful update ${new Date(timestamp).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`;
+}
+
+function refreshWeatherOnResume() {
+  if (document.visibilityState !== 'visible'
+    || Date.now() - lastWeatherRefreshAttemptAt < RESUME_REFRESH_COOLDOWN_MS) return;
+  refreshAll({ quiet: true });
 }
 
 function getLastSuccessfulUpdate() {
@@ -580,6 +590,7 @@ function loadState() {
         ...(isCachedAwos(item.awos) ? { awos: item.awos } : {}),
         ...(isCachedNotams(item.notams) ? { notams: item.notams } : {})
       })) : [];
+    state.airports.forEach(restoreLatestWeatherCache);
     state.groups = Array.isArray(saved.groups) ? saved.groups.filter(group => group && typeof group.id === 'string' && typeof group.name === 'string') : [];
     state.tabOrder = Array.isArray(saved.tabOrder) ? saved.tabOrder.filter(id => typeof id === 'string') : [];
     state.groups.forEach(group => { group.airports = Array.isArray(group.airports) ? [...new Set(group.airports.filter(icao => state.airports.some(item => item.icao === icao)))] : []; });
@@ -713,6 +724,13 @@ function restoreCachedReport(report) {
     time: typeof report.time === 'string' ? report.time : '',
     ...(Number.isFinite(report.retrievedAt) ? { retrievedAt: report.retrievedAt } : {})
   };
+}
+
+function restoreLatestWeatherCache(airport) {
+  for (const product of ['metar', 'taf']) {
+    const latest = latestWeatherReport([airport[product], readCachedWeather(airport.icao, product)], product);
+    if (latest) airport[product] = restoreCachedReport(latest);
+  }
 }
 
 function serializeCachedReport(report) {
@@ -2569,7 +2587,14 @@ async function fetchWeatherFromSources(icao, product, airport) {
   for (const sourceId of sources) {
     try {
       const report = await fetchWeatherFromSource(sourceId, icao, product);
-      if (isCachedReport(report)) return report;
+      if (isCachedReport(report)) {
+        if (!isFreshWeatherReport(report, product)) throw staleWeatherReportError(sourceId, icao, product, report);
+        const latest = latestSavedWeather(icao, product, airport);
+        if (latest && !isAtLeastAsRecentWeatherReport(report, latest, product)) {
+          throw olderWeatherReportError(sourceId, icao, product, report, latest);
+        }
+        return report;
+      }
       lastError = noWeatherReportError(icao, product, sourceId);
       sourceErrors.push(lastError);
     } catch (error) {
@@ -2637,11 +2662,61 @@ function getFreshCachedWeather(icao, product, airport = state.airports.find(item
   return cachedReports
     .map(report => ({
       report,
-      date: weatherReportDate(report.time || (product === 'metar' ? timestampFromMetar(report.raw) : timestampFromTaf(report.raw)))
+      date: weatherReportDate(weatherReportTimestamp(report, product))
     }))
-    .filter(entry => entry.date && Date.now() - entry.date.getTime() < maxAge
+    .filter(entry => isFreshWeatherReport(entry.report, product)
       && (!Number.isFinite(entry.report.retrievedAt) || (Date.now() - entry.report.retrievedAt >= -WEATHER_CLOCK_SKEW_MS && Date.now() - entry.report.retrievedAt < maxAge)))
     .sort((a, b) => b.date - a.date)[0]?.report;
+}
+
+function weatherReportTimestamp(report, product) {
+  return report.time || (product === 'metar' ? timestampFromMetar(report.raw) : timestampFromTaf(report.raw));
+}
+
+function isFreshWeatherReport(report, product, now = new Date()) {
+  if (!isCachedReport(report)) return false;
+  const reportDate = weatherReportDate(weatherReportTimestamp(report, product), now);
+  if (!reportDate) return false;
+  const age = now.getTime() - reportDate.getTime();
+  const maxAge = product === 'metar' ? METAR_REFRESH_AGE_MS : TAF_REFRESH_AGE_MS;
+  return age >= -WEATHER_CLOCK_SKEW_MS && age < maxAge;
+}
+
+function latestWeatherReport(reports, product) {
+  return reports.filter(isCachedReport)
+    .map(report => ({
+      report,
+      date: weatherReportDate(weatherReportTimestamp(report, product)),
+      retrievedAt: Number.isFinite(report.retrievedAt) ? report.retrievedAt : 0
+    }))
+    .sort((a, b) => {
+      const dateDifference = (b.date?.getTime() ?? -Infinity) - (a.date?.getTime() ?? -Infinity);
+      return dateDifference || b.retrievedAt - a.retrievedAt;
+    })[0]?.report;
+}
+
+function latestSavedWeather(icao, product, airport) {
+  const stateAirport = state.airports.find(item => item.icao === icao);
+  return latestWeatherReport([
+    airport?.[product],
+    stateAirport?.[product],
+    readCachedWeather(icao, product)
+  ], product);
+}
+
+function isAtLeastAsRecentWeatherReport(report, previous, product) {
+  const reportDate = weatherReportDate(weatherReportTimestamp(report, product));
+  const previousDate = weatherReportDate(weatherReportTimestamp(previous, product));
+  return Boolean(reportDate && (!previousDate || reportDate >= previousDate));
+}
+
+function staleWeatherReportError(sourceId, icao, product, report) {
+  return new Error(`${weatherSourceName(sourceId)} returned an outdated ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}).`);
+}
+
+function olderWeatherReportError(sourceId, icao, product, report, previous) {
+  const previousTime = weatherReportTimestamp(previous, product) || 'unknown report time';
+  return new Error(`${weatherSourceName(sourceId)} returned an older ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}) than the saved report (${previousTime}).`);
 }
 
 function fetchFreshWeatherBatch(airports, products = ['metar', 'taf'], options = {}) {
@@ -2700,6 +2775,16 @@ async function fetchFreshWeatherBatchNow(airports, products, options = {}) {
               continue;
             }
             const report = { raw, time: product === 'metar' ? timestampFromMetar(raw) : timestampFromTaf(raw), retrievedAt: Date.now() };
+            if (!isFreshWeatherReport(report, product)) {
+              errorsByIcao.get(icao).push(staleWeatherReportError(sourceId, icao, product, report));
+              continue;
+            }
+            const airport = uniqueAirports.find(item => item.icao === icao);
+            const latest = latestSavedWeather(icao, product, airport);
+            if (latest && !isAtLeastAsRecentWeatherReport(report, latest, product)) {
+              errorsByIcao.get(icao).push(olderWeatherReportError(sourceId, icao, product, report, latest));
+              continue;
+            }
             reportsByAirport.get(icao)[product] = report;
             writeCachedWeather(icao, product, report);
           }
@@ -3023,6 +3108,7 @@ function resolveTafFmDate(validityStart, validityEnd, day, hour, minute = 0) {
 
 function refreshAll(options = {}) {
   if (refreshAllRequest) return refreshAllRequest;
+  lastWeatherRefreshAttemptAt = Date.now();
   const button = document.getElementById('refresh-all');
   const settingsButton = document.getElementById('open-settings');
   button.disabled = true;

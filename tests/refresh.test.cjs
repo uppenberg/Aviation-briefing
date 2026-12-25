@@ -102,3 +102,23 @@ test('failed METAR keeps saved weather while a successful TAF updates', async ()
   assert.equal(result.metar.refreshError, 'offline');
   assert.equal(result.taf.raw, 'new TAF');
 });
+
+test('returning to a visible app triggers one quiet refresh after the cooldown', () => {
+  const { context } = setup();
+  context.document.visibilityState = 'hidden';
+  vm.runInContext(`
+    globalThis.resumeRefreshes = [];
+    refreshAll = options => {
+      resumeRefreshes.push(options);
+      lastWeatherRefreshAttemptAt = Date.now();
+    };
+    lastWeatherRefreshAttemptAt = Date.now() - RESUME_REFRESH_COOLDOWN_MS - 1;
+    refreshWeatherOnResume();
+  `, context);
+  assert.equal(context.resumeRefreshes.length, 0);
+
+  context.document.visibilityState = 'visible';
+  vm.runInContext('refreshWeatherOnResume(); refreshWeatherOnResume();', context);
+  assert.equal(context.resumeRefreshes.length, 1);
+  assert.equal(context.resumeRefreshes[0].quiet, true);
+});

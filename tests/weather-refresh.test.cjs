@@ -107,6 +107,98 @@ test('first card displays newer local cached text on first refresh without a req
   assert.ok(app.text().includes(app.taf));
 });
 
+test('startup keeps the newest saved report when forced weather refresh fails', async () => {
+  const app = setup();
+  const saved = {
+    airports: [{
+      icao: 'ESSA',
+      metar: { raw: 'METAR ESSA 191100Z 18005KT 9999 SCT040', time: '191100Z' },
+      taf: { raw: 'TAF ESSA 190900Z 1909/2009 18005KT 9999 SCT040', time: '190900Z' }
+    }],
+    groups: [{ id: 'test', name: 'Test', airports: ['ESSA'] }],
+    activeGroup: 'test'
+  };
+  app.storage.set('aviation-briefing-v2', JSON.stringify(saved));
+  app.storage.set('aviation-briefing-weather-ESSA-metar', JSON.stringify({
+    raw: 'METAR ESSA 191218Z 24012KT 9999 BKN030', time: '191218Z'
+  }));
+  app.storage.set('aviation-briefing-weather-ESSA-taf', JSON.stringify({
+    raw: 'TAF ESSA 191100Z 1911/2011 24012KT 9999 BKN030', time: '191100Z'
+  }));
+  vm.runInContext(`
+    ensureBuiltinGroups = () => {};
+    ensureAirportGroupMembership = () => {};
+    saveState = () => {};
+    loadState();
+  `, app.context);
+  app.context.fetch = async () => { throw new Error('offline'); };
+
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), 'METAR ESSA 191218Z 24012KT 9999 BKN030');
+  assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), 'TAF ESSA 191100Z 1911/2011 24012KT 9999 BKN030');
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
+});
+
+for (const batch of [true, false]) {
+  test(`forced refresh rejects old provider reports (${batch ? 'batch' : 'single-airport fallback'})`, async () => {
+    const app = setup({ now: '2026-11-19T12:21:00Z', batch });
+    const reports = {
+      metar: 'METAR ESSA 191000Z 18005KT 9999 SCT040',
+      taf: 'TAF ESSA 190800Z 1908/2008 18005KT 9999 SCT040'
+    };
+    app.context.fetch = async value => {
+      const url = new URL(value);
+      app.requests.push(url);
+      const product = url.searchParams.get('product') || 'metar';
+      if (product === 'weather-batch' && !batch) return { status: 404, ok: false, text: async () => '' };
+      const body = product === 'weather-batch'
+        ? JSON.stringify({ reports: { ESSA: reports } })
+        : reports[product];
+      return { status: 200, ok: true, text: async () => body };
+    };
+
+    await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+    assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), 'METAR ESSA 191200Z 18005KT 9999 SCT040 04/02 Q1007');
+    assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), 'TAF ESSA 190920Z 1909/2009 18005KT 9999 SCT040');
+    assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
+  });
+}
+
+test('a fresh but older provider response cannot replace a newer local report', async () => {
+  const app = setup({ now: '2026-11-19T12:21:00Z' });
+  const latest = {
+    metar: 'METAR ESSA 191205Z 24012KT 9999 BKN030',
+    taf: 'TAF ESSA 191100Z 1911/2011 24012KT 9999 BKN030'
+  };
+  const older = {
+    metar: 'METAR ESSA 191204Z 18005KT 9999 SCT040',
+    taf: 'TAF ESSA 191059Z 1910/2010 18005KT 9999 SCT040'
+  };
+  vm.runInContext(`
+    state.airports[0].metar = { raw: ${JSON.stringify(latest.metar)}, time: '191205Z' };
+    state.airports[0].taf = { raw: ${JSON.stringify(latest.taf)}, time: '191100Z' };
+  `, app.context);
+  for (const product of ['metar', 'taf']) {
+    app.storage.set(`aviation-briefing-weather-ESSA-${product}`, JSON.stringify({
+      raw: latest[product], time: product === 'metar' ? '191205Z' : '191100Z'
+    }));
+  }
+  app.context.fetch = async value => {
+    const url = new URL(value);
+    app.requests.push(url);
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ reports: { ESSA: older } })
+    };
+  };
+
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), latest.metar);
+  assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), latest.taf);
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
+});
+
 test('manual refresh fetches active-tab weather before the cache age threshold', async () => {
   const app = setup();
   await app.refresh();

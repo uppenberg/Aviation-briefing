@@ -14,6 +14,8 @@ METAR history returns up to 10 recent reports; with MET Norway, international ai
 
 Each source request has a timeout set by `WEATHER_SOURCE_TIMEOUT_MS`. Cached reports that are still fresh are reused without contacting the source.
 
+When the app returns to the foreground after being suspended, it quietly checks for weather updates. The newest locally saved report remains visible if the request fails, and provider reports older than the normal refresh age are rejected instead of replacing it.
+
 `MET_NORWAY_REQUEST_INTERVAL_MS` controls spacing between MET Norway requests. MET Norway's terms require keeping application traffic below 20 requests per second and respecting response caching headers, so requests remain serialized.
 
 If all configured weather sources return successfully but no TAF report exists for an airport with no previously saved TAF, the app shows `No TAF available.` without marking it as an error. That empty result is cached for the normal TAF refresh age (three hours). If a previous TAF is saved, an unsuccessful refresh remains an error and keeps the saved report visible.
