@@ -160,9 +160,33 @@ for (const batch of [true, false]) {
     await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
     assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), 'METAR ESSA 191200Z 18005KT 9999 SCT040 04/02 Q1007');
     assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), 'TAF ESSA 190920Z 1909/2009 18005KT 9999 SCT040');
-    assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
+    assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
   });
 }
+
+test('an expired provider TAF keeps the EXPIRED tag without creating an ERROR tag', async () => {
+  const app = setup({ now: '2026-11-19T12:21:00Z' });
+  const expiredTaf = 'TAF ESSA 190800Z 1908/1910 18005KT 9999 SCT040';
+  vm.runInContext(`state.airports[0].taf = { raw: ${JSON.stringify(expiredTaf)}, time: '190800Z' };`, app.context);
+  const statuses = [];
+  app.context.showStatus = (...args) => statuses.push(args);
+  app.context.fetch = async value => {
+    const url = new URL(value);
+    app.requests.push(url);
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({
+        reports: { ESSA: { metar: app.metar, taf: expiredTaf } }
+      })
+    };
+  };
+
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  assert.equal((app.text().match(/\[EXPIRED\]/g) || []).length, 1);
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
+  assert.equal(statuses.length, 0);
+});
 
 test('a 27-minute METAR is accepted before the expired-report threshold', async () => {
   const app = setup({ now: '2026-11-19T12:47:00Z' });
@@ -213,7 +237,7 @@ test('a fresh but older provider response cannot replace a newer local report', 
   await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
   assert.equal(vm.runInContext('state.airports[0].metar.raw', app.context), latest.metar);
   assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), latest.taf);
-  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 2);
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
 });
 
 test('manual refresh fetches active-tab weather before the cache age threshold', async () => {

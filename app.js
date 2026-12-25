@@ -1881,7 +1881,7 @@ async function refreshAirportWeather(icao, options = {}) {
     }
     const errorMessage = result.reason?.message || 'unknown error';
     if (isCachedReport(current)) {
-      if (result.status === 'rejected') current.refreshError = errorMessage;
+      if (result.status === 'rejected' && !isWeatherFreshnessError(result.reason)) current.refreshError = errorMessage;
       else delete current.refreshError;
     }
     if (!isCachedReport(current)) {
@@ -1899,7 +1899,9 @@ async function refreshAirportWeather(icao, options = {}) {
   }
   if (options.renderWeatherFinish ?? (options.renderFinish !== false)) renderCards();
 
-  if ([metarResult, tafResult].some(result => result.status === 'rejected')) showStatus(`Could not fetch weather data for ${icao}.`, true);
+  if ([metarResult, tafResult].some(result => result.status === 'rejected' && !isWeatherFreshnessError(result.reason))) {
+    showStatus(`Could not fetch weather data for ${icao}.`, true);
+  }
 }
 
 async function refreshAirport(icao, options = {}) {
@@ -2720,12 +2722,20 @@ function isAtLeastAsRecentWeatherReport(report, previous, product) {
 }
 
 function staleWeatherReportError(sourceId, icao, product, report) {
-  return new Error(`${weatherSourceName(sourceId)} returned an outdated ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}).`);
+  const error = new Error(`${weatherSourceName(sourceId)} returned an outdated ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}).`);
+  error.code = 'STALE_WEATHER_REPORT';
+  return error;
 }
 
 function olderWeatherReportError(sourceId, icao, product, report, previous) {
   const previousTime = weatherReportTimestamp(previous, product) || 'unknown report time';
-  return new Error(`${weatherSourceName(sourceId)} returned an older ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}) than the saved report (${previousTime}).`);
+  const error = new Error(`${weatherSourceName(sourceId)} returned an older ${product.toUpperCase()} for ${icao} (${report.time || 'unknown report time'}) than the saved report (${previousTime}).`);
+  error.code = 'OLDER_WEATHER_REPORT';
+  return error;
+}
+
+function isWeatherFreshnessError(error) {
+  return error?.code === 'STALE_WEATHER_REPORT' || error?.code === 'OLDER_WEATHER_REPORT';
 }
 
 function fetchFreshWeatherBatch(airports, products = ['metar', 'taf'], options = {}) {
