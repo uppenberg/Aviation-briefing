@@ -18,7 +18,7 @@ When the app returns to the foreground after being suspended, it quietly checks 
 
 `MET_NORWAY_REQUEST_INTERVAL_MS` controls spacing between MET Norway requests. MET Norway's terms require keeping application traffic below 20 requests per second and respecting response caching headers, so requests remain serialized.
 
-If all configured weather sources return successfully but no TAF report exists for an airport with no previously saved TAF, the app shows `No TAF available.` without marking it as an error. That empty result is cached for the normal TAF refresh age (three hours). If a previous TAF is saved, an unsuccessful refresh remains an error and keeps the saved report visible.
+If all configured weather sources return successfully but provide no current TAF, the app keeps any saved TAF visible and marks it expired when its validity has ended, without treating the missing forecast as a request error. The no-current-TAF result is cached for the normal TAF refresh age (three hours). Network and other source errors remain visible as errors.
 
 MET Norway requests use the Tafmetar API directly from the browser with simple GET requests and no custom headers, avoiding CORS preflight requests. MET Norway permits low-volume simple cross-origin JavaScript requests and uses the browser-supplied `Origin` header to identify the site. Direct requests also expose the user's IP address to MET Norway. The service terms ask applications to cache responses and attribute the data. The app retains its local weather cache and identifies MET Norway alongside AviationWeather.gov in the footer.
 

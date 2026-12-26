@@ -722,7 +722,8 @@ function restoreCachedReport(report) {
   return {
     raw: report.raw,
     time: typeof report.time === 'string' ? report.time : '',
-    ...(Number.isFinite(report.retrievedAt) ? { retrievedAt: report.retrievedAt } : {})
+    ...(Number.isFinite(report.retrievedAt) ? { retrievedAt: report.retrievedAt } : {}),
+    ...(Number.isFinite(report.unavailableAt) ? { unavailableAt: report.unavailableAt } : {})
   };
 }
 
@@ -737,7 +738,8 @@ function serializeCachedReport(report) {
   return {
     raw: report.raw,
     time: report.time || '',
-    ...(Number.isFinite(report.retrievedAt) ? { retrievedAt: report.retrievedAt } : {})
+    ...(Number.isFinite(report.retrievedAt) ? { retrievedAt: report.retrievedAt } : {}),
+    ...(Number.isFinite(report.unavailableAt) ? { unavailableAt: report.unavailableAt } : {})
   };
 }
 
@@ -1871,8 +1873,14 @@ async function refreshAirportWeather(icao, options = {}) {
   if (!airport) return;
   const updateReport = (product, result) => {
     const current = airport[product];
-    if (product === 'taf' && result.status === 'fulfilled' && result.value?.unavailable && !isCachedReport(current)) {
-      airport.taf = { unavailable: true, checkedAt: result.value.checkedAt || Date.now() };
+    if (product === 'taf' && result.status === 'fulfilled' && result.value?.unavailable) {
+      const checkedAt = result.value.checkedAt || Date.now();
+      if (isCachedReport(current)) {
+        current.unavailableAt = checkedAt;
+        delete current.refreshError;
+      } else {
+        airport.taf = { unavailable: true, checkedAt };
+      }
       return true;
     }
     if (result.status === 'fulfilled' && isCachedReport(result.value)) {
@@ -2574,10 +2582,6 @@ function noWeatherReportError(icao, product, sourceId) {
   return error;
 }
 
-function hasKnownTaf(icao, airport = state.airports.find(item => item.icao === icao)) {
-  return isCachedReport(airport?.taf) || isCachedReport(readCachedWeather(icao, 'taf'));
-}
-
 function weatherSources() {
   return [...new Set(WEATHER_SOURCE_ORDER)].filter(sourceId => ['metnorway', 'worker'].includes(sourceId));
 }
@@ -2606,11 +2610,15 @@ async function fetchWeatherFromSources(icao, product, airport) {
       console.warn(`[Briefing] ${product.toUpperCase()} from ${weatherSourceName(sourceId)} failed for ${icao}:`, error);
     }
   }
-  if (product === 'taf' && sources.length > 0 && !hasKnownTaf(icao, airport)
-    && sourceErrors.length === sources.length && sourceErrors.every(error => error.code === 'NO_WEATHER_REPORT')) {
+  if (product === 'taf' && sources.length > 0
+    && sourceErrors.length === sources.length && sourceErrors.every(isNoCurrentTafError)) {
     return { unavailable: true, checkedAt: Date.now() };
   }
   throw lastError;
+}
+
+function isNoCurrentTafError(error) {
+  return error.code === 'NO_WEATHER_REPORT' || error.code === 'STALE_WEATHER_REPORT';
 }
 
 function fetchWeatherFromSource(sourceId, icao, product) {
@@ -2659,6 +2667,8 @@ function normalizeMetNorwayReport(line, icao, product) {
 function getFreshCachedWeather(icao, product, airport = state.airports.find(item => item.icao === icao)) {
   if (product === 'taf' && airport?.taf?.unavailable && Number.isFinite(airport.taf.checkedAt)
     && Date.now() - airport.taf.checkedAt < TAF_REFRESH_AGE_MS) return airport.taf;
+  if (product === 'taf' && isCachedReport(airport?.taf) && Number.isFinite(airport.taf.unavailableAt)
+    && Date.now() - airport.taf.unavailableAt < TAF_REFRESH_AGE_MS) return airport.taf;
   const cachedReports = [airport?.[product], readCachedWeather(icao, product)].filter(isCachedReport);
   const maxAge = product === 'metar' ? METAR_REFRESH_AGE_MS : TAF_REFRESH_AGE_MS;
   return cachedReports
@@ -2823,8 +2833,8 @@ async function fetchFreshWeatherBatchNow(airports, products, options = {}) {
         const errors = errorsByIcao.get(icao);
         const airport = state.airports.find(item => item.icao === icao);
         const sources = weatherSources();
-        if (product === 'taf' && !hasKnownTaf(icao, airport) && errors.length === sources.length
-          && errors.length > 0 && errors.every(error => error.code === 'NO_WEATHER_REPORT')) {
+        if (product === 'taf' && errors.length === sources.length
+          && errors.length > 0 && errors.every(isNoCurrentTafError)) {
           reportsByAirport.get(icao).taf = { unavailable: true, checkedAt: Date.now() };
         } else {
           reportsByAirport.get(icao)[product] = { error: errors.at(-1) || new Error(`No ${product.toUpperCase()} available for ${icao}.`) };

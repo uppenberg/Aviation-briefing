@@ -185,7 +185,37 @@ test('an expired provider TAF keeps the EXPIRED tag without creating an ERROR ta
   await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
   assert.equal((app.text().match(/\[EXPIRED\]/g) || []).length, 1);
   assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
+  assert.equal(vm.runInContext('Number.isFinite(state.airports[0].taf.unavailableAt)', app.context), true);
   assert.equal(statuses.length, 0);
+});
+
+test('no current TAF retains an expired saved TAF and caches its availability check', async () => {
+  const app = setup({ now: '2026-11-19T12:21:00Z' });
+  const expiredTaf = 'TAF ESSA 190800Z 1908/1910 18005KT 9999 SCT040';
+  vm.runInContext(`state.airports[0].taf = { raw: ${JSON.stringify(expiredTaf)}, time: '190800Z' };`, app.context);
+  app.context.fetch = async value => {
+    const url = new URL(value);
+    app.requests.push(url);
+    return {
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({
+        reports: { ESSA: { metar: app.metar, taf: '' } }
+      })
+    };
+  };
+
+  await vm.runInContext('refreshAll({ quiet: true, forceWeather: true })', app.context);
+  const checkedAt = Date.parse('2026-11-19T12:21:00Z');
+  assert.equal(vm.runInContext('state.airports[0].taf.raw', app.context), expiredTaf);
+  assert.equal(vm.runInContext('state.airports[0].taf.unavailableAt', app.context), checkedAt);
+  assert.equal(app.saved().airports[0].taf.unavailableAt, checkedAt);
+  assert.equal((app.text().match(/\[EXPIRED\]/g) || []).length, 1);
+  assert.equal((app.text().match(/\[ERROR\]/g) || []).length, 0);
+
+  const requestsAfterCheck = app.requests.length;
+  await vm.runInContext('refreshAll({ quiet: true })', app.context);
+  assert.equal(app.requests.length, requestsAfterCheck, 'the no-TAF result is reused during its cache window');
 });
 
 test('a 27-minute METAR is accepted before the expired-report threshold', async () => {
