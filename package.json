@@ -1,0 +1,17 @@
+{
+  "name": "aviation-briefing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:worker && npm run test:acceptance",
+    "test:acceptance": "playwright test",
+    "test:acceptance:desktop": "playwright test --project=desktop-chromium",
+    "test:acceptance:mobile": "playwright test --project=mobile-chromium",
+    "test:acceptance:pwa": "playwright test --project=pwa-chromium",
+    "test:worker": "node --test tests/worker-contract.test.cjs",
+    "test:legacy": "node --test tests/awos-zoom.test.cjs tests/nswc-zoom.test.cjs tests/refresh.test.cjs tests/update-lifecycle.test.cjs tests/weather-refresh.test.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}

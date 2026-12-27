@@ -1,3 +1,6 @@
 /.codex-attachments
 /.vscode
 /.vscode-kanban
+/node_modules/
+/playwright-report/
+/test-results/
