@@ -2304,7 +2304,9 @@ function assessPossibleAlternate(raw, window) {
   const vis = [...text.matchAll(/(?:^|\s)(\d{4})(?=\s|$)/g)].map(match => Number(match[1]));
   if (vis.some(value => value < 1400)) reasons.push('visibility below 1,400 m');
   if ([...text.matchAll(/\b(?:BKN|OVC|VV)(\d{3})/g)].some(match => Number(match[1]) <= 3)) reasons.push('BKN/OVC/VV ceiling ≤ 300 ft');
-  if (/\bTS\b/.test(text)) reasons.push('thunderstorm (TS)');
+  if (getTafComponentRanges(text, 'weather').some(range => /^TS/.test(text.slice(range.start, range.end)))) {
+    reasons.push('thunderstorm (TS)');
+  }
   return { possible: reasons.length === 0, reasons: reasons.length ? [...new Set(reasons)] : ['—'] };
 }
 
