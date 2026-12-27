@@ -1,77 +1,48 @@
-# Testing and Verification
+# Testing and verification
 
-This repository's primary regression suite is an implementation-independent
-browser acceptance suite. It records user-visible contracts that must survive a
-rewrite; it does not load, inspect, import, or call private functions from the
-current `app.js` implementation. Tests use roles, labels, user actions, visible
-results, and documented backup/HTTP formats. Network providers are replaced by
-deterministic fixtures at the browser boundary.
+Use this guide when adding or changing tests, investigating a failing test, or reporting verification for a change. Treat user-visible behavior as the contract. The acceptance suite is the primary regression suite; Worker contract tests verify its HTTP interface. Legacy VM tests characterize the current implementation only.
 
-Passing tests are evidence for the cases they assert. They are not proof that
-every input, browser, deployment setting, or operational use was verified.
+## Verification workflow
+
+1. **Map the change to a contract.** Identify the user action, expected visible result, and relevant failure or recovery behavior. Read the closest existing spec and shared fixture before adding another abstraction.
+2. **Choose the narrowest relevant suite.** Use the commands below. Run the full `npm.cmd test` suite for broad regression confidence when the change crosses layers or its impact is unclear.
+3. **Diagnose red before editing.** Determine whether the product behavior, test setup, fixture, or expectation is wrong. Fix the cause; keep the assertion aligned with the contract.
+4. **Report evidence precisely.** State exact commands and pass/fail/skip counts, what behavior they cover, and material limits or checks not run. Distinguish acceptance, Worker, legacy, and manual evidence.
+
+Done means the relevant checks have completed, failures have been diagnosed, and the report separates verified behavior from unverified behavior. A passing suite is evidence only for the cases it asserts.
 
 ## Test layers
 
-### Acceptance suite — rewrite contract
+### Browser acceptance — rewrite contract
 
-Playwright runs the static app in Chromium with isolated browser contexts. Each
-test starts from a fresh page and uses a controlled fixed time and deterministic
-responses for weather, OurAirports, Worker, and NSWC requests. App behavior is
-asserted through the UI rather than local-storage keys or application functions.
+Specs in `tests/acceptance/` run the static app in Chromium with isolated browser contexts. They exercise user-facing actions and results, not private functions or local-storage keys. Time and external responses are controlled at the browser boundary; tests do not require live providers.
 
-The suite covers:
+Coverage includes first use and airport management; groups and persistence; weather, TAF, runway and history; nearby search and GPS; settings, presets and backup import/export; NOTAM, AWOS and NSWC panels; and mobile/PWA flows. Check the existing specs before adding coverage so each scenario remains explicit and does not duplicate an existing contract.
 
-- First-use empty state, suggested airport, ICAO validation, case normalization,
-  duplicate prevention, add/remove, and built-in airport behavior.
-- Group creation, selection, membership rules, rename, color, delete, card and
-  group ordering, tab switching, and persistence after reload.
-- METAR/TAF display, weather colors, refresh success and failure, retained
-  reports, no-current-TAF behavior, flight-window assessment, alternate minima,
-  runway wind, and METAR history.
-- Nearby search by destination and GPS, radius filtering, empty/error states,
-  result ordering, adding a nearby airport, and returning to the briefing.
-- Settings validation and persistence, preset merging, backup export/import,
-  malformed backups, NOTAM and AWOS panels, and NSWC chart actions.
-- Portrait touch viewport basics, service-worker offline app-shell reopen, and
-  the user-visible “no update” and “install waiting update” UI flows.
+### Worker route contract
 
-Feature-oriented test files live in `tests/acceptance/`. Shared fixtures only
-describe stable external responses and common user actions; individual tests
-remain the source of their scenario and assertions.
-
-### Worker route contract tests
-
-`tests/worker-contract.test.cjs` calls the Worker’s exported HTTP `fetch`
-interface and mocks its upstream network. It covers method and ICAO validation,
-weather batch shape and limits, AWOS allowlisting/report shape, and NOTAM
-response shape and missing-secret behavior. It makes no live FAA, AWOS, or
-weather requests. It tests the Worker interface, not its private helper layout.
+`tests/worker-contract.test.cjs` calls the Worker’s exported HTTP `fetch` interface with upstream network mocks. It covers method and ICAO validation, weather batch shape and limits, AWOS allowlisting/report shape, and NOTAM response shape and missing-secret behavior. It verifies the HTTP contract, not private helper layout or live services.
 
 ### Legacy implementation tests
 
-The original `tests/*.test.cjs` VM tests remain available as supplementary
-characterization of the current code. They load the current `app.js` or `sw.js`
-source directly and are therefore not the rewrite contract. During a rewrite,
-preserve their valuable edge cases by moving them into the acceptance suite or
-other implementation-independent tests; retire a legacy test only after its
-behavioral coverage has been carried forward.
+`tests/*.test.cjs` (excluding `worker-contract.test.cjs`) load current `app.js` or `sw.js` source in a VM. Use them as supplementary characterization, not rewrite-contract evidence. When preserving a valuable behavior, move its assertion to an implementation-independent suite before retiring the legacy test.
 
-## Run locally
+## Commands
 
-Install the pinned dependencies and Chromium once:
+Install pinned dependencies and Chromium when setting up a fresh checkout:
 
 ```powershell
 npm.cmd ci
 npx.cmd playwright install chromium
 ```
 
-Run the primary suite, including Worker contract tests:
+Run all primary checks (Worker, then acceptance):
 
 ```powershell
 npm.cmd test
 ```
 
-Run focused layers or browser profiles:
+Run a focused layer or profile:
 
 ```powershell
 npm.cmd run test:worker
@@ -81,98 +52,59 @@ npm.cmd run test:acceptance:pwa
 npx.cmd playwright test --grep "nearby search"
 ```
 
-Run the temporary implementation-dependent suite separately:
+Run legacy characterization separately:
 
 ```powershell
 npm.cmd run test:legacy
 ```
 
-Open the Playwright HTML report after a run:
+Open the HTML report after a run when needed:
 
 ```powershell
 npx.cmd playwright show-report
 ```
 
-Playwright starts a dependency-free local HTTP server on port 4173. Set
-`TEST_PORT` to use another port if needed. The test runner records traces and
-screenshots on failure under the gitignored `test-results/` directory and
-creates `playwright-report/` when the HTML reporter is enabled.
+Playwright serves the app on port 4173; set `TEST_PORT` to choose another port. Failure traces and screenshots go to the gitignored `test-results/` directory. CI uses the HTML reporter.
 
-Check syntax and whitespace in changed files:
+The repository has no separate build or lint command. The configured syntax check covers only `app.js`, and is not a substitute for tests:
 
 ```powershell
 node --check app.js && git --no-pager diff --check
 ```
 
-That exact command is configured for auto-approval in `.vscode/settings.json`.
-It checks `app.js` syntax, not the Worker, tests, or other JavaScript files.
-The project has no separate build or lint command.
+## Test design rules
 
-## Independence and test design
+- Express the contract through available user actions and observable outcomes: accessible roles, names, labels, text, downloads, and navigation.
+- Keep each browser context independent of other tests’ state, cookies, routes, or ordering.
+- Stub external boundaries with fixed fixtures. Do not rely on live provider availability, freshness, credentials, IP address, or unreviewed external changes.
+- Cover meaningful outcomes and recovery paths (for example stale data, source errors, malformed imports, GPS denial, empty results, and update/offline transitions) where relevant to the change.
+- Derive expected results from requirements and fixed examples; do not reproduce the production algorithm in the test.
+- Keep scenario names concise and setup helpers small enough that the user action and expected result remain apparent.
+- Prefer existing user-facing selectors. Add a `data-testid` only when the behavior cannot be selected reliably through the user-facing contract.
+- Diagnose a failing assertion against the contract before changing it. Preserve the assertion’s strength; do not skip failures or alter expected behavior just to obtain a green run.
+- When a VM, mock, or emulated device is used, state which real browser, provider, device, or deployment behavior it cannot establish.
 
-- Write tests against a user's available actions and observable outcomes.
-  Prefer accessible roles, names, labels, text, downloads, and navigation over
-  CSS selectors, internal state, function names, or source-code transformations.
-- Do not add a `data-testid` solely to expose internal structure; first ask
-  whether the behavior can be selected through a user-facing contract.
-- Use fixed fixtures for time-sensitive weather and local network routes for
-  third-party integrations. Tests must not depend on live provider availability,
-  data freshness, IP/credentials, or unreviewed external changes.
-- Keep each browser context isolated. Do not rely on another test's state,
-  cookies, storage, route registrations, or ordering.
-- Test outcomes and failure/recovery behavior, not internal call sequences.
-  Examples include stale/older weather, source errors, malformed import files,
-  GPS denial, empty alternate results, and update/offline transitions.
-- Derive expectations from user-visible requirements and fixed examples, not by
-  reimplementing the production algorithm in the test.
-- Keep stubs at external boundaries. If a VM, mock, or emulated device is used,
-  state what browser or deployment behavior it cannot establish.
-- Use test names as concise scenario statements. Keep setup helpers small and
-  avoid abstractions that hide which user action and outcome a case covers.
-- Diagnose a red test before changing it. Never weaken an assertion, skip a
-  failure, or change expected results only to make the suite green.
+## Evidence limits
 
-## Coverage map and evidence limits
-
-| Area | Automated evidence | Remaining limits |
+| Area | Automated evidence | Not established by these checks |
 | --- | --- | --- |
-| User briefing and groups | Real Chromium UI flows, persistence, drag ordering | Emulated desktop Chromium only for drag/drop |
-| Weather, TAF, runway and history | Browser UI with fixed provider fixtures | Provider production data, terms, and availability are not verified |
-| Nearby and GPS | Browser UI, fixture airport coordinates, granted/denied geolocation | Real device GPS accuracy and permission UX are not verified |
-| NOTAM and AWOS | Browser UI with Worker fixtures; Worker route contract tests | FAA/AWOS live service, secrets, quotas, and deployed Worker settings are not verified |
-| Presets and backups | Browser import/export through user-facing controls | No exhaustive fuzzing of arbitrary JSON sizes or hostile files |
-| NSWC and PWA | Chart actions, real-worker offline reopen, latest-version check, and update UI/`SKIP_WAITING` contract using a deterministic worker fixture | Production `sw.js` release-swap/cache activation is only covered by the legacy VM test; not yet a rewrite-independent browser contract. Physical installed PWA and OS lifecycle are not verified |
-| Mobile layout | Emulated iPhone portrait/touch smoke checks | Not physical-device certification or full accessibility conformance |
+| Briefing and groups | Chromium UI flows, persistence, drag ordering | Native desktop drag/drop behavior beyond emulated Chromium |
+| Weather, TAF, runway and history | Browser UI with fixed provider fixtures | Production data, terms, or provider availability |
+| Nearby and GPS | Browser UI with fixture coordinates and granted/denied geolocation | Physical GPS accuracy or native permission UX |
+| NOTAM and AWOS | Browser UI with Worker fixtures and Worker route contract tests | Live FAA/AWOS services, secrets, quotas, or deployed Worker settings |
+| Presets and backups | User-facing import/export flows | Exhaustive fuzzing of arbitrary JSON sizes or hostile files |
+| NSWC and PWA | Chart actions, offline app-shell reopen, latest-version check, and update UI/`SKIP_WAITING` contract using a deterministic Worker fixture | Production `sw.js` release-swap/cache activation as an independent browser contract; physical installed-PWA and OS lifecycle |
+| Mobile layout | Emulated iPhone portrait/touch smoke checks | Physical-device certification or full accessibility conformance |
 
-`test:legacy` contains more timing/cache characterization for the old
-implementation, but it does not become evidence that a rewritten implementation
-preserves behavior unless equivalent assertions are moved to the independent
-suite.
+The legacy suite contains additional timing/cache characterization, but it does not establish rewrite compatibility unless equivalent assertions are in the independent suite.
 
-## Manual smoke checks
+## Manual checks
 
-Use a real browser on the normal HTTPS/localhost host when a change depends on
-native keyboard behavior, actual chart/AWOS touch gestures, screen-reader output,
-real connectivity, or deployed Worker settings. Record browser/device, viewport,
-input method, and the exact behavior observed. For release-sensitive changes,
-check installed-PWA relaunch and update on the intended device separately.
+Use a real browser on the normal HTTPS/localhost host when a change depends on native keyboard behavior, actual chart/AWOS touch gestures, screen-reader output, real connectivity, or deployed Worker settings. Record browser/device, viewport, input method, and the exact behavior observed. For release-sensitive changes, separately check installed-PWA relaunch and update on the intended device.
 
-Never claim a deployed Worker, real provider response, physical device, or
-production release was verified from mocked or emulated tests.
+Never report a deployed Worker, real provider response, physical device, or production release as verified based only on mocked or emulated tests.
 
-## Verification reporting
-
-For a change or review, report:
-
-- Scope and contract assumptions.
-- Test files added or changed and user-visible behaviors covered.
-- Exact commands and pass/fail/skip counts.
-- Manual checks performed and their environment.
-- Failures, unverified behaviors, and checks not run, with reasons.
-- Whether evidence came from the independent acceptance suite, the Worker
-  contract suite, legacy VM tests, or manual checks.
-
-## Official Playwright guidance
+## Further reading
 
 - [Playwright best practices](https://playwright.dev/docs/best-practices)
 - [Mocking API requests](https://playwright.dev/docs/mock)
